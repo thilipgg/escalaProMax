@@ -64,7 +64,7 @@
   function migrateState(raw) {
     var defaults = getDefaultState();
     var s = Object.assign({}, defaults, raw || {});
-    if (!s.employees) s.employees = defaults.employees;
+    if (!Array.isArray(s.employees)) s.employees = defaults.employees.slice();
     if (!s.shifts) s.shifts = defaults.shifts;
     if (!s.colors) s.colors = {};
     if (!s.colors.SUNDAY) s.colors.SUNDAY = { color: '#ef4444', text: '#ffffff' };
@@ -414,6 +414,7 @@
     });
   }
 
+  var _activeReorderCancel = null;
   var dialogCallback = null, dialogCancelCb = null, dialogExtraCb = null;
   function showDialog(opt) {
     $('dialogTitle').textContent = opt.title;
@@ -468,6 +469,7 @@
   });
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;
+    if (_activeReorderCancel && _activeReorderCancel()) { e.preventDefault(); return; }
     if ($('dialogBackdrop').classList.contains('open')) { $('dialogCancel').click(); return; }
     if (sheet.classList.contains('open')) { closeSheet(); return; }
     if ($('notesDrawer') && $('notesDrawer').classList.contains('open')) closeNotesDrawer();
@@ -905,8 +907,17 @@
     }
     for (var w = getWeekStart(d1); w <= d2; w.setDate(w.getDate() + 7)) weekCheck(new Date(w));
 
+    function empOrderIdx(emp) {
+      if (!emp) return -1;
+      var i = state.employees.indexOf(emp);
+      return i === -1 ? 999999 : i;
+    }
+
     issues.sort(function (a, b) {
-      return (SEV_ORDER[a.sev] - SEV_ORDER[b.sev]) || (a.date < b.date ? -1 : a.date > b.date ? 1 : 0) || (a.emp || '').localeCompare(b.emp || '');
+      return (SEV_ORDER[a.sev] - SEV_ORDER[b.sev]) ||
+        (a.date < b.date ? -1 : a.date > b.date ? 1 : 0) ||
+        (empOrderIdx(a.emp) - empOrderIdx(b.emp)) ||
+        (a.emp || '').localeCompare(b.emp || '');
     });
     return issues;
   }
@@ -1079,12 +1090,18 @@
       statusHtml = '<span class="topbar-status idle">Sem lançamentos</span>';
     }
 
+    var orderBtn = (state.employees && state.employees.length > 1)
+      ? '<button type="button" class="topbar-order-btn" data-open-order="1" title="Ordenar sequência dos colaboradores">' +
+          '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>' +
+          '<span>Ordem</span></button>'
+      : '';
+
     var notesLabel = notes.length ? (notes.length + (notes.length === 1 ? ' nota' : ' notas')) : 'Anotações';
     var notesBtn = '<button type="button" class="topbar-notes-btn' + (notes.length ? ' has-notes' : '') + '" data-open-drawer="notes">' +
       (impCount ? '<span class="drawer-imp-dot" title="' + impCount + ' prioritária(s)"></span>' : '') +
       '<span>📝 ' + notesLabel + '</span></button>';
 
-    return '<div class="grid-topbar">' + statusHtml + notesBtn + '</div>';
+    return '<div class="grid-topbar">' + statusHtml + '<div class="topbar-actions">' + orderBtn + notesBtn + '</div></div>';
   }
 
   var drawerState = { open: false, filter: 'all', day: '', editing: null, composing: false };
@@ -1458,7 +1475,7 @@
     }
     for (var k = 0; k < state.employees.length; k++) {
       var emp = state.employees[k];
-      h += '<div class="wk-emp">' + emp + '</div>';
+      h += '<div class="wk-emp">' + escapeHtml(emp) + '</div>';
       for (var l = 0; l < days.length; l++) {
         var d = days[l], key = keyOf(d), dow = d.getDay();
         var code = (state.schedule[key] || {})[emp] || '';
@@ -1524,7 +1541,7 @@
     h += '</tr></thead><tbody>';
     for (var i = 0; i < state.employees.length; i++) {
       var emp = state.employees[i];
-      h += '<tr><th class="sticky-col">' + emp + '</th>';
+      h += '<tr><th class="sticky-col">' + escapeHtml(emp) + '</th>';
       for (var j = 1; j <= n; j++) {
         var dt = new Date(y, m, j), key = dateKey(y, m, j), dow = dt.getDay();
         var code = (state.schedule[key] || {})[emp] || '';
@@ -1612,7 +1629,7 @@
     h += '</tr></thead><tbody>';
     for (var i = 0; i < state.employees.length; i++) {
       var emp = state.employees[i];
-      h += '<tr><th class="sticky-col">' + emp + '</th>';
+      h += '<tr><th class="sticky-col">' + escapeHtml(emp) + '</th>';
       for (var j = 0; j < days.length; j++) {
         var dt = days[j], key = keyOf(dt), dow = dt.getDay();
         var code = (state.schedule[key] || {})[emp] || '';
@@ -1633,7 +1650,7 @@
         var inner = '';
         if (s) inner += '<span class="cell-txt">' + s.label + '</span>';
         if (printTxt) inner += '<span class="cell-print">' + printTxt + '</span>';
-        h += '<td class="' + cls + '" data-emp="' + emp + '" data-date="' + key + '" data-print="' + printTxt + '" style="' + style + '">' + inner + '</td>';
+        h += '<td class="' + cls + '" data-emp="' + escapeHtml(emp) + '" data-date="' + key + '" data-print="' + printTxt + '" style="' + style + '">' + inner + '</td>';
       }
       h += '</tr>';
     }
@@ -1749,7 +1766,7 @@
         var bg = (s.color === '#f1f5f9' || s.color === '#f8fafc') ? '#e2e8f0' : s.color;
         return '<span class="bd-chip" style="background:' + bg + ';color:' + s.text + '">' + s.label + ' · ' + counts[c] + '</span>';
       }).join('');
-      h += '<div class="summary-card"><h3>' + emp + '</h3>' +
+      h += '<div class="summary-card"><h3>' + escapeHtml(emp) + '</h3>' +
         '<div class="stats">' +
         '<div class="stat"><span class="stat-num">' + work + '</span><span class="stat-lab">Trabalho</span></div>' +
         '<div class="stat"><span class="stat-num">' + folga + '</span><span class="stat-lab">Folgas</span></div>' +
@@ -1769,8 +1786,649 @@
   }
 
   var settingsCat = 'team';
+  var _settingsSortable = null;
+  var _modalSortable = null;
+  var _reorderAnnounceTimer = null;
+
+  var ICON_DRAG_HANDLE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="5" r="1.7"/><circle cx="15" cy="5" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="19" r="1.7"/><circle cx="15" cy="19" r="1.7"/></svg>';
+  var ICON_MOVE_UP = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"/></svg>';
+  var ICON_MOVE_DOWN = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+
+  function prefersReducedMotion() {
+    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }
+
+  function announceReorder(msg, delayMs) {
+    var statusEl = $('empReorderStatus');
+    if (!statusEl) return;
+    clearTimeout(_reorderAnnounceTimer);
+    statusEl.textContent = '';
+    _reorderAnnounceTimer = setTimeout(function () {
+      var el = $('empReorderStatus');
+      if (el) el.textContent = msg;
+    }, typeof delayMs === 'number' ? delayMs : 50);
+  }
+
+  function moveDomBefore(container, item, refNode) {
+    if ('moveBefore' in Element.prototype && typeof container.moveBefore === 'function') {
+      container.moveBefore(item, refNode || null);
+      return true;
+    }
+    if (refNode) refNode.before(item);
+    else container.append(item);
+    return false;
+  }
+
+  function syncSortableRowMeta(container, itemSelector) {
+    var items = [].slice.call(container.querySelectorAll(itemSelector)).filter(function (el) {
+      return el.parentElement === container;
+    });
+    var total = items.length;
+    items.forEach(function (el, idx) {
+      var emp = el.dataset.emp || '';
+      var numEl = el.querySelector('.emp-order-num');
+      if (numEl) numEl.textContent = String(idx + 1);
+      var handle = el.querySelector('.emp-drag-handle');
+      if (handle) {
+        handle.disabled = total <= 1;
+        handle.setAttribute('aria-label', 'Reordenar ' + emp + ' (posição ' + (idx + 1) + ' de ' + total + ')');
+      }
+      var upBtn = el.querySelector('.row-move-btn[data-move-dir="-1"]');
+      if (upBtn) {
+        upBtn.disabled = idx === 0;
+        upBtn.setAttribute('aria-label', 'Mover ' + emp + ' para cima');
+      }
+      var downBtn = el.querySelector('.row-move-btn[data-move-dir="1"]');
+      if (downBtn) {
+        downBtn.disabled = idx === total - 1;
+        downBtn.setAttribute('aria-label', 'Mover ' + emp + ' para baixo');
+      }
+    });
+  }
+
+  function animateFlip(items, beforeRects, opts) {
+    opts = opts || {};
+    var settleItem = opts.settlingItem || null;
+    if (prefersReducedMotion() || typeof Element.prototype.animate !== 'function') {
+      if (settleItem) settleItem.classList.remove('is-settling');
+      return;
+    }
+    var settleToken = '';
+    if (settleItem) {
+      settleToken = String(Date.now()) + '-' + Math.random().toString(36).slice(2, 6);
+      settleItem.dataset.settleToken = settleToken;
+      settleItem.classList.add('is-settling');
+    }
+    var settleAnim = null;
+    items.forEach(function (el) {
+      var oldRect = beforeRects.get(el);
+      if (!oldRect) return;
+      var newRect = el.getBoundingClientRect();
+      var oldCx = oldRect.left + oldRect.width / 2;
+      var oldCy = oldRect.top + oldRect.height / 2;
+      var newCx = newRect.left + newRect.width / 2;
+      var newCy = newRect.top + newRect.height / 2;
+      var dx = oldCx - newCx;
+      var dy = oldCy - newCy;
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+      var anim = el.animate(
+        [{ translate: dx + 'px ' + dy + 'px' }, { translate: '0px 0px' }],
+        { duration: 210, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' }
+      );
+      if (el === settleItem) settleAnim = anim;
+    });
+    if (settleItem) {
+      if (settleAnim && settleAnim.finished) {
+        settleAnim.finished.catch(function () {}).then(function () {
+          if (settleItem.dataset.settleToken === settleToken) {
+            settleItem.classList.remove('is-settling');
+            delete settleItem.dataset.settleToken;
+          }
+        });
+      } else {
+        settleItem.classList.remove('is-settling');
+        delete settleItem.dataset.settleToken;
+      }
+    }
+  }
+
+  function setupSortableList(container, opts) {
+    opts = opts || {};
+    var itemSelector = opts.itemSelector || '.sortable-item';
+    var scrollEl = opts.scrollContainer || null;
+    var onReorder = typeof opts.onReorder === 'function' ? opts.onReorder : null;
+
+    var dragState = null;
+    var kbState = null;
+    var destroyed = false;
+
+    function getItems() {
+      return [].slice.call(container.querySelectorAll(itemSelector)).filter(function (el) {
+        return el.parentElement === container;
+      });
+    }
+
+    function getOrder() {
+      return getItems().map(function (el) { return el.dataset.emp || ''; });
+    }
+
+    function captureRects(items) {
+      var map = new Map();
+      items.forEach(function (el) { map.set(el, el.getBoundingClientRect()); });
+      return map;
+    }
+
+    function clearDropMarker() {
+      container.removeAttribute('data-drop');
+      container.style.removeProperty('--drop-x');
+      container.style.removeProperty('--drop-y');
+      container.style.removeProperty('--drop-w');
+    }
+
+    function updateDropSpot(clientY) {
+      if (!dragState) return;
+      var cRect = container.getBoundingClientRect();
+      var clampedY = Math.max(cRect.top, Math.min(cRect.bottom, clientY));
+      var pointerY = clampedY - cRect.top - container.clientTop + container.scrollTop;
+      var items = getItems();
+      var others = items.filter(function (el) { return el !== dragState.item; });
+
+      var refNode = null;
+      for (var i = 0; i < others.length; i++) {
+        var el = others[i];
+        var mid = el.offsetTop + el.offsetHeight / 2;
+        if (pointerY < mid) { refNode = el; break; }
+      }
+      dragState.refNode = refNode;
+
+      var isNoOp = (refNode === dragState.item || refNode === dragState.item.nextElementSibling);
+      if (isNoOp || !others.length) {
+        clearDropMarker();
+        return;
+      }
+
+      var idxNext = refNode ? others.indexOf(refNode) : others.length;
+      var prevEl = idxNext > 0 ? others[idxNext - 1] : null;
+      var nextEl = idxNext < others.length ? others[idxNext] : null;
+      var dropX = 0, dropY = 0, dropW = 0;
+
+      if (prevEl && nextEl) {
+        var pr = prevEl.getBoundingClientRect();
+        var nr = nextEl.getBoundingClientRect();
+        dropY = (pr.bottom + nr.top) / 2;
+        dropX = Math.min(pr.left, nr.left);
+        dropW = Math.max(pr.width, nr.width);
+      } else if (!prevEl && nextEl) {
+        var nr0 = nextEl.getBoundingClientRect();
+        dropY = Math.max(4, nr0.top - 4);
+        dropX = nr0.left;
+        dropW = nr0.width;
+      } else if (prevEl && !nextEl) {
+        var prL = prevEl.getBoundingClientRect();
+        dropY = prL.bottom + 4;
+        dropX = prL.left;
+        dropW = prL.width;
+      }
+
+      container.style.setProperty('--drop-x', Math.round(dropX) + 'px');
+      container.style.setProperty('--drop-y', Math.round(dropY) + 'px');
+      container.style.setProperty('--drop-w', Math.max(40, Math.round(dropW)) + 'px');
+      container.setAttribute('data-drop', '1');
+    }
+
+    function autoScrollStep(now) {
+      if (!dragState || destroyed) return;
+      var st = dragState;
+      var dt = st.lastTick ? Math.min(0.05, (now - st.lastTick) / 1000) : 0.016;
+      st.lastTick = now;
+
+      if (st.scrollEl && st.scrollEl.scrollHeight > st.scrollEl.clientHeight + 1) {
+        var sRect = st.scrollEl.getBoundingClientRect();
+        var zone = Math.min(st.item.offsetHeight || 48, sRect.height / 3);
+        var py = st.lastClientY;
+        var vel = 0;
+        if (py < sRect.top + zone) {
+          vel = -Math.min(2.5, (sRect.top + zone - py) / Math.max(1, zone)) * 340;
+        } else if (py > sRect.bottom - zone) {
+          vel = Math.min(2.5, (py - (sRect.bottom - zone)) / Math.max(1, zone)) * 340;
+        }
+        if (vel !== 0) {
+          var prevTop = st.scrollEl.scrollTop;
+          st.scrollEl.scrollTop += vel * dt;
+          if (st.scrollEl.scrollTop !== prevTop) {
+            var dy = (py - st.startClientY) + (st.scrollEl.scrollTop - st.startScrollTop);
+            st.item.style.translate = '0px ' + dy + 'px';
+            updateDropSpot(py);
+          }
+        }
+      }
+      st.rafId = requestAnimationFrame(autoScrollStep);
+    }
+
+    function finishDrag(mode) {
+      if (!dragState) return;
+      var st = dragState;
+      dragState = null;
+
+      if (st.rafId) cancelAnimationFrame(st.rafId);
+      document.documentElement.classList.remove('is-dragging-emp');
+      clearDropMarker();
+      if (_activeReorderCancel === cancelDrag) _activeReorderCancel = null;
+
+      st.suppressLostCapture = true;
+      try {
+        if (st.handle.hasPointerCapture && st.handle.hasPointerCapture(st.pointerId)) {
+          st.handle.releasePointerCapture(st.pointerId);
+        }
+      } catch (_) {}
+
+      var item = st.item;
+      var items = getItems();
+      var moved = mode === 'commit' && st.refNode !== item && st.refNode !== item.nextElementSibling;
+      var beforeRects = captureRects(items);
+
+      item.classList.remove('is-dragging');
+      item.style.translate = '';
+
+      if (moved) {
+        var usedNative = moveDomBefore(container, item, st.refNode);
+        item.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        var updatedItems = getItems();
+        animateFlip(updatedItems, beforeRects, { settlingItem: item });
+        syncSortableRowMeta(container, itemSelector);
+        var newIdx = updatedItems.indexOf(item);
+        if (onReorder) onReorder(getOrder());
+        announceReorder((item.dataset.emp || 'Colaborador') + ' movido para a posição ' + (newIdx + 1) + ' de ' + updatedItems.length, usedNative ? 50 : 500);
+      } else if (mode === 'cancel') {
+        item.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        animateFlip([item], beforeRects, { settlingItem: item });
+        announceReorder('Reordenação cancelada', 50);
+      } else {
+        animateFlip([item], beforeRects, { settlingItem: item });
+      }
+    }
+
+    function cancelDrag() {
+      if (!dragState) return false;
+      finishDrag('cancel');
+      return true;
+    }
+
+    function cancelKbGrab() {
+      if (!kbState) return false;
+      var st = kbState;
+      kbState = null;
+      if (_activeReorderCancel === cancelKbGrab) _activeReorderCancel = null;
+      var items = getItems();
+      var beforeRects = captureRects(items);
+      var usedNative = true;
+      if (st.item.nextElementSibling !== st.originNext && st.originNext !== st.item) {
+        st.ignoringBlur = true;
+        usedNative = moveDomBefore(container, st.item, st.originNext);
+        st.item.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        animateFlip(getItems(), beforeRects, { settlingItem: st.item });
+        syncSortableRowMeta(container, itemSelector);
+      }
+      st.handle.setAttribute('aria-pressed', 'false');
+      st.item.classList.remove('is-kb-grabbed');
+      if (!usedNative || document.activeElement !== st.handle) {
+        st.handle.focus({ preventScroll: true });
+      }
+      announceReorder('Reordenação cancelada', usedNative ? 50 : 500);
+      return true;
+    }
+
+    function endKbGrab(commit) {
+      if (!kbState) return;
+      var st = kbState;
+      kbState = null;
+      if (_activeReorderCancel === cancelKbGrab) _activeReorderCancel = null;
+      st.handle.setAttribute('aria-pressed', 'false');
+      st.item.classList.remove('is-kb-grabbed');
+      var items = getItems();
+      var newIdx = items.indexOf(st.item);
+      if (commit && newIdx !== -1 && newIdx !== st.startIdx) {
+        if (onReorder) onReorder(getOrder());
+        announceReorder('Posição final de ' + (st.item.dataset.emp || 'Colaborador') + ': ' + (newIdx + 1) + ' de ' + items.length, 50);
+      }
+    }
+
+    function onPointerDown(e) {
+      if (destroyed || dragState) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      var handle = e.target.closest('.emp-drag-handle');
+      if (!handle || handle.disabled || !container.contains(handle)) return;
+      var item = handle.closest(itemSelector);
+      if (!item || item.parentElement !== container) return;
+
+      var activeInp = container.querySelector('.emp-name:focus');
+      if (activeInp) activeInp.blur();
+      if (kbState) endKbGrab(true);
+
+      var items = getItems();
+      if (items.length <= 1) return;
+      e.preventDefault();
+
+      if (typeof item.getAnimations === 'function') {
+        item.getAnimations().forEach(function (a) { a.finish(); });
+      }
+      item.classList.remove('is-settling');
+      delete item.dataset.settleToken;
+
+      try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+
+      dragState = {
+        pointerId: e.pointerId,
+        handle: handle,
+        item: item,
+        startClientY: e.clientY,
+        lastClientY: e.clientY,
+        scrollEl: scrollEl,
+        startScrollTop: scrollEl ? scrollEl.scrollTop : 0,
+        refNode: item.nextElementSibling,
+        rafId: 0,
+        lastTick: 0,
+        suppressLostCapture: false
+      };
+
+      item.classList.add('is-dragging');
+      document.documentElement.classList.add('is-dragging-emp');
+      _activeReorderCancel = cancelDrag;
+      updateDropSpot(e.clientY);
+      dragState.rafId = requestAnimationFrame(autoScrollStep);
+    }
+
+    function onDocPointerMove(e) {
+      if (!dragState || e.pointerId !== dragState.pointerId) return;
+      dragState.lastClientY = e.clientY;
+      var scTop = dragState.scrollEl ? dragState.scrollEl.scrollTop : 0;
+      var dy = (e.clientY - dragState.startClientY) + (scTop - dragState.startScrollTop);
+      dragState.item.style.translate = '0px ' + dy + 'px';
+      updateDropSpot(e.clientY);
+    }
+
+    function onDocPointerUp(e) {
+      if (!dragState || e.pointerId !== dragState.pointerId) return;
+      finishDrag('commit');
+    }
+
+    function onDocPointerCancel(e) {
+      if (!dragState || e.pointerId !== dragState.pointerId) return;
+      finishDrag('cancel');
+    }
+
+    function onLostPointerCapture(e) {
+      if (!dragState || e.pointerId !== dragState.pointerId || dragState.suppressLostCapture) return;
+      finishDrag('commit');
+    }
+
+    function onContainerClick(e) {
+      if (destroyed) return;
+      var moveBtn = e.target.closest('.row-move-btn[data-move-dir]');
+      if (!moveBtn || moveBtn.disabled || !container.contains(moveBtn)) return;
+      var item = moveBtn.closest(itemSelector);
+      if (!item || item.parentElement !== container) return;
+
+      var activeInp = container.querySelector('.emp-name:focus');
+      if (activeInp) activeInp.blur();
+      if (kbState) endKbGrab(true);
+
+      var dir = parseInt(moveBtn.dataset.moveDir, 10);
+      var items = getItems();
+      var idx = items.indexOf(item);
+      var targetIdx = idx + dir;
+      if (targetIdx < 0 || targetIdx >= items.length) return;
+
+      var refNode = dir < 0 ? items[targetIdx] : items[targetIdx].nextElementSibling;
+      var beforeRects = captureRects(items);
+      var usedNative = moveDomBefore(container, item, refNode);
+      item.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      var updated = getItems();
+      animateFlip(updated, beforeRects, { settlingItem: item });
+      syncSortableRowMeta(container, itemSelector);
+
+      if (moveBtn.disabled) {
+        var altBtn = item.querySelector('.row-move-btn:not(:disabled)');
+        if (altBtn) altBtn.focus({ preventScroll: true });
+      } else if (!usedNative || document.activeElement !== moveBtn) {
+        moveBtn.focus({ preventScroll: true });
+      }
+
+      if (onReorder) onReorder(getOrder());
+      announceReorder((item.dataset.emp || 'Colaborador') + ' movido para a posição ' + (targetIdx + 1) + ' de ' + updated.length, usedNative ? 50 : 500);
+    }
+
+    function onContainerKeyDown(e) {
+      if (destroyed) return;
+      var handle = e.target.closest('.emp-drag-handle');
+      if (!handle || handle.disabled || !container.contains(handle)) return;
+      var item = handle.closest(itemSelector);
+      if (!item || item.parentElement !== container) return;
+
+      if (e.key === ' ' || e.key === 'Enter') {
+        e.preventDefault();
+        if (kbState && kbState.handle === handle) {
+          endKbGrab(true);
+        } else {
+          if (kbState) endKbGrab(true);
+          var items = getItems();
+          if (items.length <= 1) return;
+          var startIdx = items.indexOf(item);
+          kbState = {
+            handle: handle,
+            item: item,
+            originNext: item.nextElementSibling,
+            startIdx: startIdx,
+            ignoringBlur: false
+          };
+          handle.setAttribute('aria-pressed', 'true');
+          item.classList.add('is-kb-grabbed');
+          _activeReorderCancel = cancelKbGrab;
+          announceReorder((item.dataset.emp || 'Colaborador') + ' selecionado na posição ' + (startIdx + 1) + ' de ' + items.length + '. Use as setas para cima e para baixo para mover, Espaço para soltar ou Esc para cancelar.', 50);
+        }
+        return;
+      }
+
+      if (!kbState || kbState.handle !== handle) return;
+
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        var dir = e.key === 'ArrowUp' ? -1 : 1;
+        var listItems = getItems();
+        var idx = listItems.indexOf(item);
+        var targetIdx = idx + dir;
+        if (targetIdx < 0 || targetIdx >= listItems.length) return;
+
+        var refNode = dir < 0 ? listItems[targetIdx] : listItems[targetIdx].nextElementSibling;
+        var beforeRects = captureRects(listItems);
+        kbState.ignoringBlur = true;
+        var usedNative = moveDomBefore(container, item, refNode);
+        item.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        var updated = getItems();
+        animateFlip(updated, beforeRects, { settlingItem: item });
+        syncSortableRowMeta(container, itemSelector);
+        if (!usedNative || document.activeElement !== handle) {
+          handle.focus({ preventScroll: true });
+        }
+        kbState.ignoringBlur = false;
+        announceReorder((item.dataset.emp || 'Colaborador') + ' movido para a posição ' + (targetIdx + 1) + ' de ' + updated.length, usedNative ? 50 : 500);
+      }
+    }
+
+    function onContainerFocusOut(e) {
+      if (kbState && !kbState.ignoringBlur && e.target === kbState.handle) {
+        endKbGrab(true);
+      }
+    }
+
+    function onContainerFocusIn(e) {
+      if (destroyed) return;
+      var item = e.target.closest ? e.target.closest(itemSelector) : null;
+      if (!item || item.parentElement !== container) return;
+      var isVis = false;
+      try { isVis = e.target.matches(':focus-visible'); } catch (_) {}
+      if (!isVis) return;
+      if (typeof item.getAnimations === 'function' && item.getAnimations().some(function (a) { return a.playState === 'running'; })) return;
+      item.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+
+    function sortAlphabetical() {
+      if (destroyed) return false;
+      var activeInp = container.querySelector('.emp-name:focus');
+      if (activeInp) activeInp.blur();
+      if (kbState) endKbGrab(true);
+      var items = getItems();
+      if (items.length <= 1) return false;
+      var sorted = items.slice().sort(function (a, b) {
+        return (a.dataset.emp || '').localeCompare(b.dataset.emp || '', 'pt-BR', { sensitivity: 'base' });
+      });
+      var already = items.every(function (el, i) { return el === sorted[i]; });
+      if (already) {
+        toast('Lista já está em ordem alfabética');
+        return false;
+      }
+      var beforeRects = captureRects(items);
+      for (var i = 0; i < sorted.length; i++) {
+        moveDomBefore(container, sorted[i], null);
+      }
+      animateFlip(sorted, beforeRects);
+      syncSortableRowMeta(container, itemSelector);
+      if (onReorder) onReorder(getOrder());
+      announceReorder('Colaboradores ordenados de A a Z', 50);
+      return true;
+    }
+
+    syncSortableRowMeta(container, itemSelector);
+    container.addEventListener('pointerdown', onPointerDown);
+    container.addEventListener('lostpointercapture', onLostPointerCapture);
+    container.addEventListener('click', onContainerClick);
+    container.addEventListener('keydown', onContainerKeyDown);
+    container.addEventListener('focusout', onContainerFocusOut);
+    container.addEventListener('focusin', onContainerFocusIn);
+    document.addEventListener('pointermove', onDocPointerMove);
+    document.addEventListener('pointerup', onDocPointerUp);
+    document.addEventListener('pointercancel', onDocPointerCancel);
+
+    return {
+      getOrder: getOrder,
+      syncMeta: function () { if (!destroyed) syncSortableRowMeta(container, itemSelector); },
+      sortAlphabetical: sortAlphabetical,
+      destroy: function () {
+        if (destroyed) return;
+        destroyed = true;
+        if (dragState && dragState.rafId) cancelAnimationFrame(dragState.rafId);
+        dragState = null;
+        kbState = null;
+        if (_activeReorderCancel === cancelDrag || _activeReorderCancel === cancelKbGrab) {
+          _activeReorderCancel = null;
+        }
+        document.documentElement.classList.remove('is-dragging-emp');
+        clearDropMarker();
+        container.removeEventListener('pointerdown', onPointerDown);
+        container.removeEventListener('lostpointercapture', onLostPointerCapture);
+        container.removeEventListener('click', onContainerClick);
+        container.removeEventListener('keydown', onContainerKeyDown);
+        container.removeEventListener('focusout', onContainerFocusOut);
+        container.removeEventListener('focusin', onContainerFocusIn);
+        document.removeEventListener('pointermove', onDocPointerMove);
+        document.removeEventListener('pointerup', onDocPointerUp);
+        document.removeEventListener('pointercancel', onDocPointerCancel);
+      }
+    };
+  }
+
+  function applyEmployeeOrder(orderedList, opts) {
+    opts = opts || {};
+    var current = state.employees || [];
+    var next = [];
+    var seen = {};
+    (orderedList || []).forEach(function (emp) {
+      if (current.indexOf(emp) !== -1 && !seen[emp]) {
+        seen[emp] = true;
+        next.push(emp);
+      }
+    });
+    current.forEach(function (emp) {
+      if (!seen[emp]) {
+        seen[emp] = true;
+        next.push(emp);
+      }
+    });
+    var changed = next.length !== current.length || next.some(function (e, i) { return e !== current[i]; });
+    if (!changed) return false;
+    state.employees = next;
+    save();
+    if (opts.rerender !== false) renderActive();
+    return true;
+  }
+
+  function destroyModalSortable() {
+    if (_modalSortable) {
+      _modalSortable.destroy();
+      _modalSortable = null;
+    }
+  }
+
+  function openOrderDialog() {
+    if (!state.employees || state.employees.length < 2) return;
+    destroyModalSortable();
+    var rowsHtml = state.employees.map(function (emp, idx) {
+      return '<div class="order-modal-row sortable-item" data-emp="' + escapeHtml(emp) + '">' +
+        '<button type="button" class="emp-drag-handle" aria-pressed="false" title="Arrastar ou pressionar Espaço para reordenar">' + ICON_DRAG_HANDLE + '</button>' +
+        '<span class="emp-order-num">' + (idx + 1) + '</span>' +
+        '<span class="emp-avatar">' + escapeHtml(initialsOf(emp)) + '</span>' +
+        '<span class="order-modal-name">' + escapeHtml(emp) + '</span>' +
+        '<span class="order-modal-btns">' +
+          '<button type="button" class="row-move-btn" data-move-dir="-1" title="Subir">' + ICON_MOVE_UP + '</button>' +
+          '<button type="button" class="row-move-btn" data-move-dir="1" title="Descer">' + ICON_MOVE_DOWN + '</button>' +
+        '</span>' +
+      '</div>';
+    }).join('');
+
+    showDialog({
+      title: 'Ordem dos colaboradores',
+      body:
+        '<div class="order-modal-head">' +
+          '<p class="order-modal-hint">Arraste ou use as setas para definir a sequência na escala.</p>' +
+          '<button type="button" class="order-az-btn" id="modalOrderAzBtn" title="Ordenar em ordem alfabética">A–Z</button>' +
+        '</div>' +
+        '<div class="edit-list sortable-list order-modal-list" id="orderModalList">' + rowsHtml + '</div>',
+      confirmText: 'Salvar ordem',
+      cancelText: 'Cancelar',
+      isDanger: false,
+      onOpen: function () {
+        var listEl = $('orderModalList');
+        if (listEl) {
+          _modalSortable = setupSortableList(listEl, {
+            itemSelector: '.order-modal-row',
+            scrollContainer: listEl
+          });
+        }
+        var azBtn = $('modalOrderAzBtn');
+        if (azBtn) {
+          azBtn.addEventListener('click', function () {
+            if (_modalSortable) _modalSortable.sortAlphabetical();
+          });
+        }
+      },
+      onConfirm: function () {
+        var order = _modalSortable ? _modalSortable.getOrder() : [];
+        destroyModalSortable();
+        if (applyEmployeeOrder(order, { rerender: true })) {
+          toast('Ordem dos colaboradores atualizada');
+        }
+      },
+      onCancel: function () {
+        destroyModalSortable();
+      }
+    });
+  }
 
   function renderSettings() {
+    if (_settingsSortable) {
+      _settingsSortable.destroy();
+      _settingsSortable = null;
+    }
     var y = currentDate.getFullYear(), m = currentDate.getMonth();
     var monthLabel = MONTHS[m] + ' ' + y;
     var teamDisplay = (currentTeam && currentTeam.name) ? currentTeam.name : (state.teamName || 'Equipe');
@@ -1800,26 +2458,37 @@
       panel += '<div class="settings-section">' +
         '<div class="settings-sec-head-split">' +
           '<div class="section-head"><div class="section-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></div>' +
-          '<div><h3 class="section-title">Colaboradores & Automação</h3><div style="font-size:12px;color:var(--muted)">Nome, turno padrão (Seg–Sáb) e escala semanal em um só lugar.</div></div></div>' +
-          '<button type="button" class="btn-auto settings-btn-auto-sm" id="btnAuto"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg> Gerar ' + MONTHS[m] + '</button>' +
+          '<div><h3 class="section-title">Colaboradores & Automação</h3><div style="font-size:12px;color:var(--muted)">Arraste ou use as setas para definir a ordem na escala, turno padrão (Seg–Sáb) e escala semanal.</div></div></div>' +
+          '<div class="settings-sec-head-actions">' +
+            (state.employees.length > 1 ? '<button type="button" class="emp-sort-az-btn" id="sortEmpAzBtn" title="Ordenar colaboradores de A a Z">A–Z</button>' : '') +
+            '<button type="button" class="btn-auto settings-btn-auto-sm" id="btnAuto"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg> Gerar ' + MONTHS[m] + '</button>' +
+          '</div>' +
         '</div>' +
-        (state.employees.length ? '<div class="emp-head-labels"><span>Colaborador</span><span>Turno padrão</span><span>Escala semanal</span><span></span></div>' : '') +
-        '<div class="edit-list" id="employeeList">';
+        (state.employees.length ? '<div class="emp-head-labels"><span>Ordem · Colaborador</span><span>Turno padrão</span><span>Escala semanal</span><span></span></div>' : '') +
+        '<div class="edit-list sortable-list" id="employeeList">';
 
-      state.employees.forEach(function (emp) {
+      state.employees.forEach(function (emp, idx) {
         var curDef = state.defaultShift[emp] || '';
         var defOpts = workIds.map(function (id) { return '<option value="' + escapeHtml(id) + '" ' + (id === curDef ? 'selected' : '') + '>' + escapeHtml(state.shifts[id].name) + '</option>'; }).join('');
         var curScale = getEmployeeScale(emp);
-        panel += '<div class="edit-row emp-unified-row" data-emp="' + escapeHtml(emp) + '">' +
-          '<div class="emp-main"><span class="emp-avatar">' + escapeHtml(initialsOf(emp)) + '</span>' +
-          '<input type="text" class="name-input emp-name" value="' + escapeHtml(emp) + '" placeholder="Nome"></div>' +
+        panel += '<div class="edit-row emp-unified-row sortable-item" data-emp="' + escapeHtml(emp) + '">' +
+          '<div class="emp-main">' +
+            '<button type="button" class="emp-drag-handle" aria-pressed="false" title="Arrastar ou pressionar Espaço para reordenar">' + ICON_DRAG_HANDLE + '</button>' +
+            '<span class="emp-order-num">' + (idx + 1) + '</span>' +
+            '<span class="emp-avatar">' + escapeHtml(initialsOf(emp)) + '</span>' +
+            '<input type="text" class="name-input emp-name" value="' + escapeHtml(emp) + '" placeholder="Nome">' +
+          '</div>' +
           '<select class="def-shift" data-emp="' + escapeHtml(emp) + '" title="Turno padrão">' + defOpts + '</select>' +
           '<select class="emp-scale" data-emp="' + escapeHtml(emp) + '" title="Escala semanal">' +
             '<option value="6x1" ' + (curScale === '6x1' ? 'selected' : '') + '>6x1 (1 folga)</option>' +
             '<option value="5x2" ' + (curScale === '5x2' ? 'selected' : '') + '>5x2 (2 folgas)</option>' +
             '<option value="off" ' + (curScale === 'off' ? 'selected' : '') + '>Não verificar</option>' +
           '</select>' +
-          '<button type="button" class="row-delete" data-del-emp="' + escapeHtml(emp) + '" title="Remover"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>' +
+          '<div class="emp-row-actions">' +
+            '<button type="button" class="row-move-btn" data-move-dir="-1" title="Subir">' + ICON_MOVE_UP + '</button>' +
+            '<button type="button" class="row-move-btn" data-move-dir="1" title="Descer">' + ICON_MOVE_DOWN + '</button>' +
+            '<button type="button" class="row-delete" data-del-emp="' + escapeHtml(emp) + '" title="Remover"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>' +
+          '</div>' +
         '</div>';
       });
       panel += '</div><button type="button" class="add-btn" id="addEmployeeBtn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12h14M12 5v14"/></svg> Adicionar colaborador</button></div>';
@@ -1898,6 +2567,20 @@
     }
 
     viewSettings.innerHTML = '<div class="settings-shell">' + navHtml + '<div class="settings-panel">' + panel + '</div></div>';
+    if (settingsCat === 'team') {
+      var empListEl = $('employeeList');
+      if (empListEl) {
+        _settingsSortable = setupSortableList(empListEl, {
+          itemSelector: '.emp-unified-row',
+          scrollContainer: document.querySelector('main'),
+          onReorder: function (newOrder) {
+            if (applyEmployeeOrder(newOrder, { rerender: false })) {
+              toast('Ordem salva');
+            }
+          }
+        });
+      }
+    }
     updateStorageStatus();
   }
 
@@ -1917,6 +2600,10 @@
   function switchToView(view) {
     hideFEHoverTip();
     if (view !== 'week' && view !== 'month') closeNotesDrawer();
+    if (view !== 'settings' && _settingsSortable) {
+      _settingsSortable.destroy();
+      _settingsSortable = null;
+    }
     activeView = view;
     document.querySelectorAll('.tab').forEach(function (t) { t.classList.toggle('active', t.dataset.view === view); });
     document.querySelectorAll('.view').forEach(function (v) { v.classList.toggle('active', v.id === 'view-' + view); });
@@ -2910,6 +3597,7 @@
 
   viewWeek.addEventListener('click', function (e) {
     hideFEHoverTip();
+    if (e.target.closest('[data-open-order]')) { openOrderDialog(); return; }
     var op = e.target.closest('[data-open-drawer]');
     if (op) { openNotesDrawer({ filter: op.dataset.openDrawer === 'alerts' ? 'alerts' : 'all', day: '' }); return; }
     var head = e.target.closest('.wk-day-head.col-has-note');
@@ -2921,6 +3609,7 @@
   });
   viewMonth.addEventListener('click', function (e) {
     hideFEHoverTip();
+    if (e.target.closest('[data-open-order]')) { openOrderDialog(); return; }
     var op = e.target.closest('[data-open-drawer]');
     if (op) { openNotesDrawer({ filter: op.dataset.openDrawer === 'alerts' ? 'alerts' : 'all', day: '' }); return; }
     var th = e.target.closest('thead th.col-has-note');
@@ -2985,6 +3674,7 @@
           var delB = row.querySelector('[data-del-emp]'); if (delB) delB.dataset.delEmp = newName;
           var ds = row.querySelector('.def-shift'); if (ds) ds.dataset.emp = newName;
           var es = row.querySelector('.emp-scale'); if (es) es.dataset.emp = newName;
+          if (_settingsSortable) _settingsSortable.syncMeta();
           toast('Nome atualizado');
         } else t.value = oldName;
       }
@@ -3018,6 +3708,7 @@
     if (t.closest('[data-del-emp]')) { deleteEmployee(t.closest('[data-del-emp]').dataset.delEmp); return; }
     if (t.closest('[data-del-shift]')) { deleteShift(t.closest('[data-del-shift]').dataset.delShift); return; }
     if (t.closest('[data-del-hol]')) { delete state.holidays[t.closest('[data-del-hol]').dataset.delHol]; syncAllAutoFENotes(); save(); renderActive(); return; }
+    if (t.closest('#sortEmpAzBtn')) { if (_settingsSortable) _settingsSortable.sortAlphabetical(); return; }
     if (t.closest('#addEmployeeBtn')) { addEmployee(); return; }
     if (t.closest('#addWorkShiftBtn')) { addWorkShift(); return; }
     if (t.closest('#addEventBtn')) { addEvent(); return; }
