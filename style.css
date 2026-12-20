@@ -113,7 +113,7 @@ main{
 }
 
 .wk-emp{background:var(--surface);padding:clamp(4px, 0.7vw, 12px) clamp(3px, 0.4vw, 8px);font-size:clamp(9.5px, 0.85vw, 13.5px);font-weight:700;display:flex;align-items:center;justify-content:center;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-right:1px solid var(--border);color:var(--text-secondary)}
-.wk-cell{background:var(--surface);height:100%;min-height:0;font-size:clamp(13px, 0.9vw + 8px, 18px);font-weight:700;display:flex;align-items:center;justify-content:center;border:none;position:relative;transition:filter .12s, transform .12s;cursor:pointer;overflow:hidden;line-height:1}
+.wk-cell{background:var(--surface);color:var(--text);height:100%;min-height:0;font-size:clamp(13px, 0.9vw + 8px, 18px);font-weight:700;display:flex;align-items:center;justify-content:center;border:none;position:relative;transition:filter .12s, transform .12s;cursor:pointer;overflow:hidden;line-height:1}
 .wk-cell.holiday{background:var(--primary) !important}
 .wk-cell:hover{filter:brightness(.96);transform:scale(.96)}
 .wk-cell:active{transform:scale(.93)}
@@ -157,7 +157,7 @@ main{
 
 .grid-table .sticky-col{position:sticky;left:0;z-index:2;background:var(--surface);width:var(--sticky-col-w);min-width:var(--sticky-col-w);text-align:left;padding-left:clamp(10px, 1vw, 20px);font-size:clamp(11px, 0.85vw, 14px);font-weight:700;box-shadow:1px 0 0 var(--border);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-secondary)}
 .grid-table thead .sticky-col{z-index:3;background:var(--surface-2);font-size:clamp(9.5px, 0.75vw, 11px);color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:.06em;padding-left:clamp(10px, 1vw, 20px)}
-.grid-table td.cell{font-size:clamp(11.5px, 0.85vw, 14px);font-weight:700;cursor:pointer;user-select:none;transition:filter .12s, transform .12s;min-width:var(--day-min-w)}
+.grid-table td.cell{color:var(--text);font-size:clamp(11.5px, 0.85vw, 14px);font-weight:700;cursor:pointer;user-select:none;transition:filter .12s, transform .12s;min-width:var(--day-min-w)}
 .grid-table td.cell:hover{filter:brightness(.96);transform:scale(.94)}
 .grid-table td.weekend:not([style*="background"]){background:var(--surface-2)}
 .grid-table td.holiday{background:var(--primary) !important}
@@ -763,6 +763,8 @@ button.sn-day:hover{background:var(--primary-soft);color:var(--primary)}
 .png-export-wrapper .grid-table thead th.col-has-note:not(.holiday):not([style*="background"]) { background: #f1f5f9 !important; }
 .png-export-wrapper .wk-cell.col-note:not([style*="background"]):not(.holiday),
 .png-export-wrapper .grid-table td.cell.col-note:not([style*="background"]):not(.holiday) { background: #ffffff !important; }
+.png-export-wrapper .wk-cell:not([style*="background"]):not(.holiday),
+.png-export-wrapper .grid-table td.cell:not([style*="background"]):not(.holiday) { color: #0f172a !important; }
 
 /* Neutraliza layout flex da aplicação */
 .png-export-wrapper .view {

@@ -1483,7 +1483,7 @@
         var style = '';
         if (s) {
           if (s.type === 'work') {
-            style = 'color:' + (isHoliday(key) ? '#fff' : s.text) + ';';
+            style = isHoliday(key) ? 'color:#fff;' : '';
           } else if (dow === 0) {
             var sunColor = (state.colors.SUNDAY || { color: '#ef4444' }).color;
             style = 'background:' + sunColor + ';color:#facc15;font-weight:900;--note-mark:' + getContrastColor(sunColor) + ';';
@@ -1550,7 +1550,7 @@
         var style = '';
         if (s) {
           if (s.type === 'work') {
-            style = 'color:' + (isHoliday(key) ? '#fff' : s.text) + ';';
+            style = isHoliday(key) ? 'color:#fff;' : '';
           } else if (dow === 0) {
             var sunColor = (state.colors.SUNDAY || { color: '#ef4444' }).color;
             style = 'background:' + sunColor + ';color:#facc15;font-weight:900;--note-mark:' + getContrastColor(sunColor) + ';';
@@ -1638,7 +1638,7 @@
         var style = '';
         if (s) {
           if (s.type === 'work') {
-            style = 'color:' + (isHoliday(key) ? '#fff' : s.text) + ';';
+            style = isHoliday(key) ? 'color:#fff;' : '';
           } else if (dow === 0) {
             var sunColor = (state.colors.SUNDAY || { color: '#ef4444' }).color;
             style = 'background:' + sunColor + ';color:#facc15;font-weight:900;--note-mark:' + getContrastColor(sunColor) + ';';
