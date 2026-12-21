@@ -51,12 +51,13 @@
         'FE': { type: 'event', label: 'FE', name: 'Folga de Feriado', color: '#3b82f6', text: '#ffffff' }
       },
       defaultShift: { 'Filipe': '06:00', 'Lucas': '10:00', 'Nathan': '14:00', 'Valtecir': '06:00' },
-      employeeScale: { 'Filipe': '6x1', 'Lucas': '6x1', 'Nathan': '6x1', 'Valtecir': '6x1' },
+      employeeScale: { 'Filipe': '5x2', 'Lucas': '5x2', 'Nathan': '5x2', 'Valtecir': '5x2' },
       schedule: {},
       holidays: {},
       colors: { SUNDAY: { color: '#ef4444', text: '#ffffff' } },
       sundayRule: { maxWorkers: 2, maxConsecutive: 2 },
-      limits: { maxConsecutiveDays: 6 },
+      limits: { maxConsecutiveDays: 5, checkRest11h: true, requireConsecutiveFolgas: false },
+      essentialShifts: { shifts: ['06:00'], days: 'mon_sat' },
       notes: {}
     };
   }
@@ -70,8 +71,22 @@
     if (!s.colors.SUNDAY) s.colors.SUNDAY = { color: '#ef4444', text: '#ffffff' };
     if (!s.defaultShift) s.defaultShift = {};
     if (!s.employeeScale) s.employeeScale = {};
-    if (!s.sundayRule) s.sundayRule = { maxWorkers: 2, maxConsecutive: 2 };
-    if (!s.limits) s.limits = { maxConsecutiveDays: 6 };
+    Object.keys(s.employeeScale).forEach(function (emp) {
+      if (s.employeeScale[emp] === '6x1') s.employeeScale[emp] = '5x2';
+    });
+    if (!s.sundayRule || typeof s.sundayRule !== 'object') s.sundayRule = { maxWorkers: 2, maxConsecutive: 2 };
+    if (s.sundayRule.maxWorkers === undefined || s.sundayRule.maxWorkers === null) s.sundayRule.maxWorkers = 2;
+    if (s.sundayRule.maxConsecutive === undefined || s.sundayRule.maxConsecutive === null) s.sundayRule.maxConsecutive = 2;
+    if (!s.limits || typeof s.limits !== 'object') s.limits = {};
+    if (s.limits.maxConsecutiveDays === undefined || s.limits.maxConsecutiveDays === null) s.limits.maxConsecutiveDays = 5;
+    if (s.limits.checkRest11h === undefined) s.limits.checkRest11h = true;
+    if (s.limits.requireConsecutiveFolgas === undefined) s.limits.requireConsecutiveFolgas = false;
+    if (!s.essentialShifts || typeof s.essentialShifts !== 'object') {
+      s.essentialShifts = { shifts: s.shifts['06:00'] ? ['06:00'] : [], days: 'mon_sat' };
+    } else {
+      if (!Array.isArray(s.essentialShifts.shifts)) s.essentialShifts.shifts = [];
+      if (['mon_sat', 'mon_fri', 'all', 'off'].indexOf(s.essentialShifts.days) === -1) s.essentialShifts.days = 'mon_sat';
+    }
     if (!s.notes || typeof s.notes !== 'object') s.notes = {};
     Object.keys(s.shifts).forEach(function (k) {
       var sh = s.shifts[k];
@@ -509,25 +524,38 @@
   function isValidTransition(prev, next) { if (!isWorkShift(prev) || !isWorkShift(next)) return true; return (1440 + shiftStartMin(next)) - shiftEndMin(prev) >= REST_11H; }
 
   function getEmployeeScale(emp) {
-    return state.employeeScale && state.employeeScale[emp] ? state.employeeScale[emp] : '6x1';
+    return (state.employeeScale && state.employeeScale[emp] === 'off') ? 'off' : '5x2';
   }
   function requiredFolgas(scale) {
-    if (scale === '6x1') return 1;
-    if (scale === '5x2') return 2;
-    return 0;
+    return scale === 'off' ? 0 : 2;
   }
   function getWeekFolgas(emp, weekStart) {
     var folgas = 0, work = 0, planned = false, empty = 0;
+    var isFolgaDay = [];
     for (var i = 0; i < 7; i++) {
       var d = new Date(weekStart);
       d.setDate(d.getDate() + i);
       var code = (state.schedule[keyOf(d)] || {})[emp];
-      if (!code) { empty++; continue; }
+      if (!code) { empty++; isFolgaDay.push(false); continue; }
       planned = true;
-      if (isWorkShift(code)) work++;
-      else folgas++;
+      if (isWorkShift(code)) { work++; isFolgaDay.push(false); }
+      else { folgas++; isFolgaDay.push(true); }
     }
-    return { folgas: folgas, work: work, planned: planned, empty: empty };
+    var hasConsecutive = false;
+    for (var j = 0; j < 6; j++) {
+      if (isFolgaDay[j] && isFolgaDay[j + 1]) { hasConsecutive = true; break; }
+    }
+    if (!hasConsecutive && isFolgaDay[0]) {
+      var prevSun = new Date(weekStart); prevSun.setDate(prevSun.getDate() - 1);
+      var prevCode = (state.schedule[keyOf(prevSun)] || {})[emp];
+      if (prevCode && !isWorkShift(prevCode)) hasConsecutive = true;
+    }
+    if (!hasConsecutive && isFolgaDay[6]) {
+      var nextMon = new Date(weekStart); nextMon.setDate(nextMon.getDate() + 7);
+      var nextCode = (state.schedule[keyOf(nextMon)] || {})[emp];
+      if (nextCode && !isWorkShift(nextCode)) hasConsecutive = true;
+    }
+    return { folgas: folgas, work: work, planned: planned, empty: empty, hasConsecutive: hasConsecutive };
   }
 
   function getConsecutiveSundays(emp, date) {
@@ -718,7 +746,24 @@
   function fmtShort(key) { var p = key.split('-'); return p[2] + '/' + p[1]; }
   function getMaxRun() {
     var v = state.limits && state.limits.maxConsecutiveDays;
-    return v === 0 ? 0 : (v || 6);
+    if (v === 0) return 0;
+    return v ? v : 5;
+  }
+  function isRest11hEnabled() {
+    return !(state.limits && state.limits.checkRest11h === false);
+  }
+  function isRequireConsecutiveFolgas() {
+    return !!(state.limits && state.limits.requireConsecutiveFolgas);
+  }
+  function getSundayMaxWorkers() {
+    var v = state.sundayRule && state.sundayRule.maxWorkers;
+    if (v === 0 || v === -1) return v;
+    return (v === undefined || v === null) ? 2 : v;
+  }
+  function getSundayMaxConsecutive() {
+    var v = state.sundayRule && state.sundayRule.maxConsecutive;
+    if (v === 0) return 0;
+    return (v === undefined || v === null) ? 2 : v;
   }
 
   // Sequência de dias de trabalho seguidos que contém "date": posição do dia na sequência e tamanho total
@@ -777,20 +822,33 @@
     }
     if (!isWorkShift(code)) return out;
     var d = new Date(date + 'T00:00:00');
-    var prev = new Date(d); prev.setDate(prev.getDate() - 1);
-    var next = new Date(d); next.setDate(next.getDate() + 1);
-    var prevKey = keyOf(prev), nextKey = keyOf(next);
-    var prevCode = (state.schedule[prevKey] || {})[emp];
-    var nextCode = (state.schedule[nextKey] || {})[emp];
-    if (isWorkShift(prevCode) && !isValidTransition(prevCode, code)) out.push(restIssue(emp, prevKey, prevCode, date, code));
-    if (isWorkShift(nextCode) && !isValidTransition(code, nextCode)) out.push(restIssue(emp, date, code, nextKey, nextCode));
+    if (isRest11hEnabled()) {
+      var prev = new Date(d); prev.setDate(prev.getDate() - 1);
+      var next = new Date(d); next.setDate(next.getDate() + 1);
+      var prevKey = keyOf(prev), nextKey = keyOf(next);
+      var prevCode = (state.schedule[prevKey] || {})[emp];
+      var nextCode = (state.schedule[nextKey] || {})[emp];
+      if (isWorkShift(prevCode) && !isValidTransition(prevCode, code)) out.push(restIssue(emp, prevKey, prevCode, date, code));
+      if (isWorkShift(nextCode) && !isValidTransition(code, nextCode)) out.push(restIssue(emp, date, code, nextKey, nextCode));
+    }
     if (d.getDay() === 0) {
-      var maxW = state.sundayRule.maxWorkers || 2;
-      var others = state.employees.filter(function (e) { return e !== emp && isWorkShift((state.schedule[date] || {})[e]); });
-      if (others.length >= maxW) out.push({ sev: 'error', type: 'sunday', msg: 'Domingo já tem ' + maxW + ' colaboradores trabalhando. O limite é ' + maxW + '.' });
-      var cons = getConsecutiveSundays(emp, date);
-      var maxC = state.sundayRule.maxConsecutive || 2;
-      if (cons > maxC) out.push({ sev: 'warn', type: 'sundayc', msg: emp + ' trabalha ' + cons + ' domingos consecutivos. O limite configurado é ' + maxC + '.' });
+      var maxW = getSundayMaxWorkers();
+      if (maxW >= 0) {
+        var others = state.employees.filter(function (e) { return e !== emp && isWorkShift((state.schedule[date] || {})[e]); });
+        if (others.length >= maxW) {
+          out.push({
+            sev: 'error', type: 'sunday',
+            msg: maxW === 0
+              ? 'Domingo configurado sem expediente (máximo 0 colaboradores).'
+              : ('Domingo já tem ' + maxW + ' colaborador' + (maxW > 1 ? 'es' : '') + ' trabalhando. O limite é ' + maxW + '.')
+          });
+        }
+      }
+      var maxC = getSundayMaxConsecutive();
+      if (maxC > 0) {
+        var cons = getConsecutiveSundays(emp, date);
+        if (cons > maxC) out.push({ sev: 'warn', type: 'sundayc', msg: emp + ' trabalha ' + cons + ' domingos consecutivos. O limite configurado é ' + maxC + '.' });
+      }
     }
     var maxRun = getMaxRun();
     if (maxRun > 0) {
@@ -830,8 +888,8 @@
   function computeIssues(startStr, endStr) {
     var issues = [], seen = {};
     var d1 = new Date(startStr + 'T00:00:00'), d2 = new Date(endStr + 'T00:00:00');
-    var maxC = state.sundayRule.maxConsecutive || 2;
-    var maxW = state.sundayRule.maxWorkers || 2;
+    var maxC = getSundayMaxConsecutive();
+    var maxW = getSundayMaxWorkers();
     var maxRun = getMaxRun();
 
     function add(i) {
@@ -848,11 +906,19 @@
       var planned = dayPlanned(key);
       if (planned) {
         var miss = checkEssentialShifts(key);
-        if (miss.missing06) add({ sev: 'error', type: 'essential', date: key, msg: 'Ninguém escalado no turno essencial das 06:00.' });
-        if (miss.missing14) add({ sev: 'error', type: 'essential', date: key, msg: 'Ninguém escalado no turno essencial das 14:00.' });
-        if (dow === 0) {
+        miss.missing.forEach(function (m) {
+          add({ sev: 'error', type: 'essential', date: key, msg: 'Ninguém escalado no turno obrigatório ' + m.start + ' (' + m.label + ').' });
+        });
+        if (dow === 0 && maxW >= 0) {
           var cw = countSundayWorkers(key);
-          if (cw > maxW) add({ sev: 'error', type: 'sunday', date: key, msg: 'Domingo com ' + cw + ' colaboradores trabalhando (limite ' + maxW + ').' });
+          if (cw > maxW) {
+            add({
+              sev: 'error', type: 'sunday', date: key,
+              msg: maxW === 0
+                ? ('Domingo com ' + cw + ' colaborador' + (cw > 1 ? 'es' : '') + ' trabalhando (configurado sem expediente).')
+                : ('Domingo com ' + cw + ' colaboradores trabalhando (limite ' + maxW + ').')
+            });
+          }
         }
       }
       state.employees.forEach(function (emp) {
@@ -863,8 +929,8 @@
         }
         getCellIssues(emp, key, code).forEach(function (i) {
           if (i.type === 'sunday') return; // tratado no nível do dia
-          if (i.type === 'sundayc' && !emitOnce(sundayRunPos(emp, key), maxC, dayBefore(key, 7))) return;
-          if (i.type === 'run' && !emitOnce(workRun(emp, key).pos, maxRun, dayBefore(key, 1))) return;
+          if (i.type === 'sundayc' && maxC > 0 && !emitOnce(sundayRunPos(emp, key), maxC, dayBefore(key, 7))) return;
+          if (i.type === 'run' && maxRun > 0 && !emitOnce(workRun(emp, key).pos, maxRun, dayBefore(key, 1))) return;
           add(Object.assign({ emp: emp, date: key }, i));
         });
       });
@@ -889,8 +955,10 @@
       });
     });
 
+    var reqConsFolgas = isRequireConsecutiveFolgas();
     function weekCheck(ws) {
       var we = new Date(ws); we.setDate(ws.getDate() + 6);
+      var wkLabel = 'Semana ' + pad(ws.getDate()) + '/' + pad(ws.getMonth() + 1) + '–' + pad(we.getDate()) + '/' + pad(we.getMonth() + 1);
       state.employees.forEach(function (emp) {
         var scale = getEmployeeScale(emp), req = requiredFolgas(scale);
         if (req === 0) return;
@@ -899,8 +967,12 @@
         if (info.folgas + info.empty < req) {
           add({
             sev: 'error', type: 'week', emp: emp, date: keyOf(ws),
-            msg: 'Semana ' + pad(ws.getDate()) + '/' + pad(ws.getMonth() + 1) + '–' + pad(we.getDate()) + '/' + pad(we.getMonth() + 1) +
-              ': ' + info.folgas + ' folga(s), precisa de ' + req + ' (escala ' + scale + ').'
+            msg: wkLabel + ': ' + info.folgas + ' folga(s), precisa de ' + req + ' (escala 5x2).'
+          });
+        } else if (reqConsFolgas && info.empty === 0 && info.folgas >= 2 && !info.hasConsecutive) {
+          add({
+            sev: 'warn', type: 'week', id: 'weekcons|' + emp + '|' + keyOf(ws), emp: emp, date: keyOf(ws),
+            msg: wkLabel + ': as ' + info.folgas + ' folgas estão separadas (regra de folgas seguidas ativa).'
           });
         }
       });
@@ -1381,29 +1453,75 @@
     return state.employees.filter(function (e) { return isWorkShift((state.schedule[date] || {})[e]); }).length;
   }
 
+  function getEssentialConfig() {
+    var cfg = state.essentialShifts;
+    if (!cfg || typeof cfg !== 'object') {
+      return { shifts: state.shifts && state.shifts['06:00'] ? ['06:00'] : [], days: 'mon_sat' };
+    }
+    var shifts = Array.isArray(cfg.shifts)
+      ? cfg.shifts.filter(function (id) { return state.shifts && state.shifts[id] && state.shifts[id].type === 'work'; })
+      : [];
+    var days = ['mon_sat', 'mon_fri', 'all', 'off'].indexOf(cfg.days) !== -1 ? cfg.days : 'mon_sat';
+    return { shifts: shifts, days: days };
+  }
+
+  function essentialAppliesToDay(dow, daysMode) {
+    if (daysMode === 'off') return false;
+    if (daysMode === 'all') return true;
+    if (daysMode === 'mon_fri') return dow >= 1 && dow <= 5;
+    return dow >= 1 && dow <= 6; // mon_sat
+  }
+
   function checkEssentialShifts(key) {
+    var cfg = getEssentialConfig();
+    if (!cfg.shifts.length || cfg.days === 'off' || !dayPlanned(key) || dayIsStoreClosed(key)) {
+      return { missing: [] };
+    }
     var d = new Date(key + 'T00:00:00');
-    if (d.getDay() === 0 || !dayPlanned(key) || dayIsStoreClosed(key)) return { missing06: false, missing14: false };
-    var has06 = false, has14 = false;
+    if (!essentialAppliesToDay(d.getDay(), cfg.days)) return { missing: [] };
+    var present = {};
+    var dayMap = state.schedule[key] || {};
     state.employees.forEach(function (emp) {
-      var code = (state.schedule[key] || {})[emp];
-      if (code === '06:00') has06 = true;
-      if (code === '14:00') has14 = true;
+      var code = dayMap[emp];
+      if (code) present[code] = true;
     });
-    return { missing06: !!state.shifts['06:00'] && !has06, missing14: !!state.shifts['14:00'] && !has14 };
+    var missing = [];
+    cfg.shifts.forEach(function (id) {
+      if (!present[id] && state.shifts[id]) {
+        var s = state.shifts[id];
+        missing.push({ id: id, label: s.label || id, start: s.start || id });
+      }
+    });
+    return { missing: missing };
+  }
+
+  function essentialMissTip(miss) {
+    if (!miss || !miss.missing || !miss.missing.length) return '';
+    var labels = miss.missing.map(function (m) { return m.label; });
+    var txt = labels.length === 1
+      ? ('Falta turno obrigatório ' + labels[0])
+      : ('Faltam turnos obrigatórios: ' + labels.join(', '));
+    return txt + ' — clique para ver alertas';
   }
 
   function dayMissingChipsHTML(miss, compact) {
-    if (!miss || (!miss.missing06 && !miss.missing14)) return '';
-    var codes = [];
-    if (miss.missing06) codes.push('06');
-    if (miss.missing14) codes.push('14');
-    var tip = (codes.length === 2 ? 'Faltam turnos 06h e 14h' : ('Falta turno ' + codes[0] + 'h')) + ' — clique para ver alertas';
-    var chips = (compact && codes.length === 2)
-      ? '<span class="day-miss-chip">06·14</span>'
-      : codes.map(function (c) {
-          return '<span class="day-miss-chip">' + (compact ? c : '× ' + c) + '</span>';
-        }).join('');
+    if (!miss || !miss.missing || !miss.missing.length) return '';
+    var codes = miss.missing.map(function (m) { return m.label; });
+    var tip = essentialMissTip(miss);
+    var chips = '';
+    if (compact) {
+      if (codes.length <= 2) {
+        chips = '<span class="day-miss-chip">' + escapeHtml(codes.join('·')) + '</span>';
+      } else {
+        chips = '<span class="day-miss-chip">' + escapeHtml(codes[0]) + '+' + (codes.length - 1) + '</span>';
+      }
+    } else if (codes.length <= 3) {
+      chips = codes.map(function (c) {
+        return '<span class="day-miss-chip">× ' + escapeHtml(c) + '</span>';
+      }).join('');
+    } else {
+      chips = '<span class="day-miss-chip">× ' + escapeHtml(codes[0]) + '</span><span class="day-miss-chip">+' + (codes.length - 1) + '</span>';
+    }
     return '<button type="button" class="day-miss-chips' + (compact ? ' compact' : '') + '" data-open-drawer="alerts" title="' + escapeHtml(tip) + '" aria-label="' + escapeHtml(tip) + '">' + chips + '</button>';
   }
 
@@ -1449,7 +1567,7 @@
     for (var j = 0; j < days.length; j++) {
       var dH = days[j], keyH = keyOf(dH), dowH = dH.getDay();
       var miss = checkEssentialShifts(keyH);
-      var missClass = (miss.missing06 || miss.missing14) ? 'missing-essential' : '';
+      var missClass = miss.missing.length ? 'missing-essential' : '';
       var dNoteCls = dayHeadNoteCls(keyH);
       var clsH = [dowH === 0 || dowH === 6 ? 'weekend' : '', isHoliday(keyH) ? 'holiday' : '', dH.toDateString() === todayStr ? 'today' : '', missClass, dNoteCls].filter(Boolean).join(' ');
       var headStyle = '';
@@ -1460,14 +1578,14 @@
       var badge = '';
       if (dowH === 0) {
         var nW = countSundayWorkers(keyH);
-        var maxW = state.sundayRule.maxWorkers || 2;
-        badge = '<span class="sun-count ' + (nW <= maxW ? 'ok' : 'bad') + '">' + nW + '/' + maxW + '</span>';
+        var maxW = getSundayMaxWorkers();
+        badge = maxW < 0
+          ? '<span class="sun-count ok">' + nW + '</span>'
+          : '<span class="sun-count ' + (nW <= maxW ? 'ok' : 'bad') + '">' + nW + '/' + maxW + '</span>';
       }
       var alertIcon = dayMissingChipsHTML(miss, false);
       var nInfo = dayWideNoteInfo(keyH);
-      var missTipW = (miss.missing06 || miss.missing14)
-        ? ((miss.missing06 && miss.missing14 ? 'Faltam turnos 06h e 14h' : ('Falta turno ' + (miss.missing06 ? '06h' : '14h'))) + ' — clique para ver alertas')
-        : '';
+      var missTipW = essentialMissTip(miss);
       var headTitle = nInfo.total
         ? ' title="' + escapeHtml(nInfo.total + (nInfo.total > 1 ? ' anotações do dia — clique para abrir' : ' anotação do dia — clique para abrir')) + '"'
         : (missTipW ? ' title="' + escapeHtml(missTipW) + '"' : '');
@@ -1521,7 +1639,7 @@
     for (var d = 1; d <= n; d++) {
       var dtH = new Date(y, m, d), dowH = dtH.getDay(), keyH = dateKey(y, m, d);
       var miss = checkEssentialShifts(keyH);
-      var missClass = (miss.missing06 || miss.missing14) ? 'missing-essential' : '';
+      var missClass = miss.missing.length ? 'missing-essential' : '';
       var clsH = [dowH === 0 || dowH === 6 ? 'weekend' : '', isHoliday(keyH) ? 'holiday' : '', dtH.toDateString() === todayStr ? 'today' : '', missClass, dayHeadNoteCls(keyH)].filter(Boolean).join(' ');
       var headStyle = '';
       if (dowH === 0) {
@@ -1530,9 +1648,7 @@
       }
       var alertIcon = dayMissingChipsHTML(miss, true);
       var nInfoM = dayWideNoteInfo(keyH);
-      var missTipM = (miss.missing06 || miss.missing14)
-        ? ((miss.missing06 && miss.missing14 ? 'Faltam turnos 06h e 14h' : ('Falta turno ' + (miss.missing06 ? '06h' : '14h'))) + ' — clique para ver alertas')
-        : '';
+      var missTipM = essentialMissTip(miss);
       var headTitleM = nInfoM.total
         ? ' title="' + escapeHtml(nInfoM.total + (nInfoM.total > 1 ? ' anotações do dia — clique para abrir' : ' anotação do dia — clique para abrir')) + '"'
         : (missTipM ? ' title="' + escapeHtml(missTipM) + '"' : '');
@@ -1612,7 +1728,7 @@
     for (var di = 0; di < days.length; di++) {
       var dtH = days[di], dowH = dtH.getDay(), keyH = keyOf(dtH);
       var miss = checkEssentialShifts(keyH);
-      var missClass = (miss.missing06 || miss.missing14) ? 'missing-essential' : '';
+      var missClass = miss.missing.length ? 'missing-essential' : '';
       var clsH = [dowH === 0 || dowH === 6 ? 'weekend' : '', isHoliday(keyH) ? 'holiday' : '', dtH.toDateString() === todayStr ? 'today' : '', missClass].filter(Boolean).join(' ');
       var headStyle = '';
       if (dowH === 0) {
@@ -2458,7 +2574,7 @@
       panel += '<div class="settings-section">' +
         '<div class="settings-sec-head-split">' +
           '<div class="section-head"><div class="section-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></div>' +
-          '<div><h3 class="section-title">Colaboradores & Automação</h3><div style="font-size:12px;color:var(--muted)">Arraste ou use as setas para definir a ordem na escala, turno padrão (Seg–Sáb) e escala semanal.</div></div></div>' +
+          '<div><h3 class="section-title">Colaboradores & Automação</h3><div style="font-size:12px;color:var(--muted)">Arraste ou use as setas para definir a ordem na escala, turno padrão e verificação 5x2.</div></div></div>' +
           '<div class="settings-sec-head-actions">' +
             (state.employees.length > 1 ? '<button type="button" class="emp-sort-az-btn" id="sortEmpAzBtn" title="Ordenar colaboradores de A a Z">A–Z</button>' : '') +
             '<button type="button" class="btn-auto settings-btn-auto-sm" id="btnAuto"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg> Gerar ' + MONTHS[m] + '</button>' +
@@ -2480,7 +2596,6 @@
           '</div>' +
           '<select class="def-shift" data-emp="' + escapeHtml(emp) + '" title="Turno padrão">' + defOpts + '</select>' +
           '<select class="emp-scale" data-emp="' + escapeHtml(emp) + '" title="Escala semanal">' +
-            '<option value="6x1" ' + (curScale === '6x1' ? 'selected' : '') + '>6x1 (1 folga)</option>' +
             '<option value="5x2" ' + (curScale === '5x2' ? 'selected' : '') + '>5x2 (2 folgas)</option>' +
             '<option value="off" ' + (curScale === 'off' ? 'selected' : '') + '>Não verificar</option>' +
           '</select>' +
@@ -2509,13 +2624,48 @@
       panel += '</div><button type="button" class="add-btn" id="addEventBtn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12h14M12 5v14"/></svg> Adicionar evento</button></div>';
       panel += '</div>';
     } else if (settingsCat === 'rules') {
-      var rule = state.sundayRule;
-      panel += '<div class="settings-section"><div class="section-head"><div class="section-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></div><h3 class="section-title">Regras de Escala</h3></div>' +
-        '<div class="settings-row"><label>Máximo de colaboradores no domingo</label><select class="sun-rule-config" data-key="maxWorkers">' + [1, 2, 3, 4, 5].map(function (v) { return '<option value="' + v + '" ' + (rule.maxWorkers == v ? 'selected' : '') + '>' + v + '</option>'; }).join('') + '</select></div>' +
-        '<div class="settings-row"><label>Máximo de domingos consecutivos</label><select class="sun-rule-config" data-key="maxConsecutive">' + [1, 2, 3, 4].map(function (v) { return '<option value="' + v + '" ' + (rule.maxConsecutive == v ? 'selected' : '') + '>' + v + ' Domingo(s)</option>'; }).join('') + '</select></div>' +
-        '<div class="settings-row"><label>Máximo de dias seguidos de trabalho</label><select class="limit-config" data-key="maxConsecutiveDays">' + [0, 5, 6, 7].map(function (v) { return '<option value="' + v + '" ' + (getMaxRun() === v ? 'selected' : '') + '>' + (v === 0 ? 'Não verificar' : v + ' dias') + '</option>'; }).join('') + '</select></div>' +
+      var maxSunW = getSundayMaxWorkers();
+      var maxSunC = getSundayMaxConsecutive();
+      var essCfg = getEssentialConfig();
+      var essChipsHtml = workIds.length
+        ? workIds.map(function (id) {
+            var s = state.shifts[id];
+            var on = essCfg.shifts.indexOf(id) !== -1;
+            return '<button type="button" class="ess-chip' + (on ? ' active' : '') + '" data-toggle-ess="' + escapeHtml(id) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
+              '<span class="ess-chip-check">' + (on ? '✓' : '') + '</span>' +
+              '<span>' + escapeHtml(s.label) + '</span>' +
+              '<span class="ess-chip-time">' + escapeHtml(s.start) + '</span>' +
+            '</button>';
+          }).join('')
+        : '<span style="font-size:12px;color:var(--muted)">Cadastre turnos em Equipe & Turnos.</span>';
+
+      panel += '<div class="settings-section"><div class="section-head"><div class="section-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></div><h3 class="section-title">Turnos Obrigatórios (Cobertura Diária)</h3></div>' +
+        '<div class="settings-row"><label for="essDaysSelect">Quando verificar cobertura</label><select id="essDaysSelect" class="ess-days-config">' +
+          [['mon_sat', 'Seg a Sáb'], ['mon_fri', 'Seg a Sex'], ['all', 'Todos os dias'], ['off', 'Desativado']].map(function (o) {
+            return '<option value="' + o[0] + '" ' + (essCfg.days === o[0] ? 'selected' : '') + '>' + o[1] + '</option>';
+          }).join('') +
+        '</select></div>' +
+        '<div class="ess-block"><span class="ess-label">Selecione quais horários precisam ter pelo menos 1 colaborador</span>' +
+        '<div class="ess-chips' + (essCfg.days === 'off' ? ' is-disabled' : '') + '">' + essChipsHtml + '</div></div>' +
+        '<p class="settings-hint">💡 Marque apenas os horários realmente obrigatórios na cobertura diária (ou desmarque todos para não cobrar cobertura fixa).</p>' +
+        '</div>';
+
+      panel += '<div class="settings-section"><div class="section-head"><div class="section-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></div><h3 class="section-title">Regras da Escala 5x2</h3></div>' +
+        '<div class="settings-row"><label>Máximo de dias seguidos de trabalho</label><select class="limit-config" data-key="maxConsecutiveDays">' + [0, 4, 5, 6, 7].map(function (v) { return '<option value="' + v + '" ' + (getMaxRun() === v ? 'selected' : '') + '>' + (v === 0 ? 'Não verificar' : v + ' dias') + '</option>'; }).join('') + '</select></div>' +
+        '<div class="settings-row"><label>Intervalo mínimo de 11h entre turnos</label><select class="limit-bool-config" data-key="checkRest11h"><option value="1" ' + (isRest11hEnabled() ? 'selected' : '') + '>Ativado</option><option value="0" ' + (!isRest11hEnabled() ? 'selected' : '') + '>Desativado</option></select></div>' +
+        '<div class="settings-row"><label>Folgas semanais (5x2)</label><select class="limit-bool-config" data-key="requireConsecutiveFolgas"><option value="0" ' + (!isRequireConsecutiveFolgas() ? 'selected' : '') + '>2 folgas (livres na semana)</option><option value="1" ' + (isRequireConsecutiveFolgas() ? 'selected' : '') + '>Exigir 2 folgas seguidas</option></select></div>' +
+        '<div class="settings-row"><label>Máximo de colaboradores no domingo</label><select class="sun-rule-config" data-key="maxWorkers">' +
+          [[-1, 'Não verificar'], [0, '0 (Sem domingo)'], [1, '1'], [2, '2'], [3, '3'], [4, '4'], [5, '5']].map(function (o) {
+            return '<option value="' + o[0] + '" ' + (maxSunW === o[0] ? 'selected' : '') + '>' + o[1] + '</option>';
+          }).join('') +
+        '</select></div>' +
+        '<div class="settings-row"><label>Máximo de domingos consecutivos</label><select class="sun-rule-config" data-key="maxConsecutive">' +
+          [0, 1, 2, 3, 4].map(function (v) {
+            return '<option value="' + v + '" ' + (maxSunC === v ? 'selected' : '') + '>' + (v === 0 ? 'Não verificar' : v + ' Domingo(s)') + '</option>';
+          }).join('') +
+        '</select></div>' +
         '<div class="settings-row"><label>Cor do cabeçalho de Domingo</label><input type="color" class="color-picker sunday-color" value="' + (state.colors.SUNDAY ? state.colors.SUNDAY.color : '#ef4444') + '"></div>' +
-        '<p class="settings-hint">💡 Intervalo mínimo de 11h entre turnos e cobertura dos turnos essenciais (06:00 e 14:00) são verificados automaticamente. A escala individual (6x1/5x2) fica em <strong>Equipe & Turnos</strong>.</p>' +
+        '<p class="settings-hint">💡 A verificação individual da escala 5x2 (2 folgas/semana) pode ser ativada ou pausada por colaborador em <strong>Equipe & Turnos</strong>.</p>' +
         '</div>';
 
       panel += '<div class="settings-section"><div class="section-head"><div class="section-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></div><h3 class="section-title">Feriados</h3></div>';
@@ -2860,13 +3010,22 @@
     var n = daysInMonth(currentDate);
     showDialog({
       title: '⚡ Gerar Escala Automática',
-      body: '<p style="margin-top:0">Preencher a escala de <strong>' + MONTHS[m] + ' ' + y + '</strong>?</p><ul style="padding-left:18px;font-size:12.5px;color:#475569;margin:8px 0 14px"><li>Horários padrão (Seg a Sáb) serão preenchidos.</li><li>Domingos e folgas ficam em branco.</li></ul><div style="background:#fef2f2;padding:10px 12px;border-radius:8px;border:1px solid #fecaca;color:#991b1b;font-size:12px;font-weight:600">⚠ Células existentes serão substituídas.</div>',
+      body:
+        '<p style="margin-top:0">Preencher a escala de <strong>' + MONTHS[m] + ' ' + y + '</strong> com o turno padrão de cada colaborador?</p>' +
+        '<div class="autofill-opts">' +
+          '<label class="autofill-opt"><input type="radio" name="autoFillDays" value="mon_fri" checked><span>Seg a Sex (5x2 — Sáb e Dom em branco)</span></label>' +
+          '<label class="autofill-opt"><input type="radio" name="autoFillDays" value="mon_sat"><span>Seg a Sáb (Dom em branco)</span></label>' +
+        '</div>' +
+        '<div style="background:#fef2f2;padding:10px 12px;border-radius:8px;border:1px solid #fecaca;color:#991b1b;font-size:12px;font-weight:600">⚠ Células existentes deste mês serão substituídas.</div>',
       confirmText: 'Confirmar', isDanger: false,
       onConfirm: function () {
+        var modeEl = document.querySelector('#dialogBody input[name="autoFillDays"]:checked');
+        var mode = modeEl ? modeEl.value : 'mon_fri';
         for (var d = 1; d <= n; d++) delete state.schedule[dateKey(y, m, d)];
         for (var d2 = 1; d2 <= n; d2++) {
           var dow = new Date(y, m, d2).getDay();
           if (dow === 0) continue;
+          if (mode === 'mon_fri' && dow === 6) continue;
           var key = dateKey(y, m, d2); state.schedule[key] = {};
           state.employees.forEach(function (emp) {
             var def = state.defaultShift[emp];
@@ -2892,7 +3051,7 @@
       lines.push(r.join(','));
     });
     lines.push('', '#CONFIG_BEGIN');
-    lines.push(JSON.stringify({ teamName: state.teamName, employees: state.employees, shifts: state.shifts, defaultShift: state.defaultShift, employeeScale: state.employeeScale, holidays: state.holidays, colors: state.colors, sundayRule: state.sundayRule, limits: state.limits, notes: state.notes }));
+    lines.push(JSON.stringify({ teamName: state.teamName, employees: state.employees, shifts: state.shifts, defaultShift: state.defaultShift, employeeScale: state.employeeScale, holidays: state.holidays, colors: state.colors, sundayRule: state.sundayRule, limits: state.limits, essentialShifts: state.essentialShifts, notes: state.notes }));
     lines.push('#CONFIG_END');
     return lines.join('\n');
   }
@@ -2923,7 +3082,9 @@
           if (parsed.colors) state.colors = parsed.colors;
           if (parsed.sundayRule) state.sundayRule = parsed.sundayRule;
           if (parsed.limits) state.limits = parsed.limits;
+          if (parsed.essentialShifts) state.essentialShifts = parsed.essentialShifts;
           if (parsed.notes) state.notes = parsed.notes;
+          state = migrateState(state);
         } catch (err) { console.warn(err); }
         text = text.substring(0, cs);
       }
@@ -2962,7 +3123,7 @@
     var first = Object.keys(state.shifts).find(function (k) { return state.shifts[k].type === 'work'; });
     if (first) state.defaultShift[name] = first;
     if (!state.employeeScale) state.employeeScale = {};
-    state.employeeScale[name] = '6x1';
+    state.employeeScale[name] = '5x2';
     save(); renderActive(); toast('Colaborador adicionado');
   }
 
@@ -3030,6 +3191,9 @@
   function deleteShift(id) {
     var doDelete = function () {
       delete state.shifts[id];
+      if (state.essentialShifts && Array.isArray(state.essentialShifts.shifts)) {
+        state.essentialShifts.shifts = state.essentialShifts.shifts.filter(function (sId) { return sId !== id; });
+      }
       Object.keys(state.schedule).forEach(function (date) {
         var d = state.schedule[date];
         Object.keys(d).forEach(function (emp) { if (d[emp] === id) delete d[emp]; });
@@ -3057,6 +3221,9 @@
       var doRename = function () {
         s.start = newId; s.name = newId + ' – ' + s.end;
         delete state.shifts[id]; state.shifts[newId] = s;
+        if (state.essentialShifts && Array.isArray(state.essentialShifts.shifts)) {
+          state.essentialShifts.shifts = state.essentialShifts.shifts.map(function (sId) { return sId === id ? newId : sId; });
+        }
         Object.keys(state.schedule).forEach(function (date) {
           var d = state.schedule[date];
           Object.keys(d).forEach(function (emp) { if (d[emp] === id) d[emp] = newId; });
@@ -3646,8 +3813,15 @@
       toast('Nome do time atualizado');
       return;
     }
+    if (t.matches('.ess-days-config')) {
+      if (!state.essentialShifts) state.essentialShifts = getEssentialConfig();
+      state.essentialShifts.days = t.value;
+      save(); renderActive();
+      return;
+    }
     if (t.matches('.limit-config')) { if (!state.limits) state.limits = {}; state.limits[t.dataset.key] = parseInt(t.value, 10); save(); renderActive(); return; }
-    if (t.matches('.sun-rule-config')) { state.sundayRule[t.dataset.key] = parseInt(t.value, 10); save(); return; }
+    if (t.matches('.limit-bool-config')) { if (!state.limits) state.limits = {}; state.limits[t.dataset.key] = (t.value === '1'); save(); renderActive(); return; }
+    if (t.matches('.sun-rule-config')) { if (!state.sundayRule) state.sundayRule = {}; state.sundayRule[t.dataset.key] = parseInt(t.value, 10); save(); renderActive(); return; }
     if (t.matches('.def-shift')) {
       var empDef = (t.closest('[data-emp]') && t.closest('[data-emp]').dataset.emp) || t.dataset.emp;
       if (empDef) { state.defaultShift[empDef] = t.value; save(); }
@@ -3655,7 +3829,7 @@
     }
     if (t.matches('.emp-scale')) {
       var empScale = (t.closest('[data-emp]') && t.closest('[data-emp]').dataset.emp) || t.dataset.emp;
-      if (empScale) { if (!state.employeeScale) state.employeeScale = {}; state.employeeScale[empScale] = t.value; save(); }
+      if (empScale) { if (!state.employeeScale) state.employeeScale = {}; state.employeeScale[empScale] = t.value; save(); updateBadges(); }
       return;
     }
     if (t.matches('.sunday-color')) { state.colors.SUNDAY = { color: t.value, text: getContrastColor(t.value) }; save(); renderActive(); return; }
@@ -3697,6 +3871,18 @@
     var t = e.target;
     var scatBtn = t.closest('[data-scat]');
     if (scatBtn) { settingsCat = scatBtn.dataset.scat; renderSettings(); return; }
+    var essBtn = t.closest('[data-toggle-ess]');
+    if (essBtn) {
+      var shiftId = essBtn.dataset.toggleEss;
+      var cfg = getEssentialConfig();
+      var list = cfg.shifts.slice();
+      var idx = list.indexOf(shiftId);
+      if (idx === -1) list.push(shiftId);
+      else list.splice(idx, 1);
+      state.essentialShifts = { shifts: list, days: cfg.days };
+      save(); renderActive();
+      return;
+    }
     var themeBtn = t.closest('[data-theme-btn]');
     if (themeBtn) { setThemePref(themeBtn.dataset.themeBtn); return; }
     var actBtn = t.closest('[data-settings-act]');
