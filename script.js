@@ -54,6 +54,7 @@
       employeeScale: { 'Filipe': '5x2', 'Lucas': '5x2', 'Nathan': '5x2', 'Valtecir': '5x2' },
       schedule: {},
       holidays: {},
+      holidayAuto: { uf: '', city: '', icalUrl: '', lastSync: '' },
       colors: { SUNDAY: { color: '#ef4444', text: '#ffffff' } },
       sundayRule: { maxWorkers: 2, maxConsecutive: 2 },
       limits: { maxConsecutiveDays: 5, checkRest11h: true, requireConsecutiveFolgas: false },
@@ -67,6 +68,15 @@
     var s = Object.assign({}, defaults, raw || {});
     if (!Array.isArray(s.employees)) s.employees = defaults.employees.slice();
     if (!s.shifts) s.shifts = defaults.shifts;
+    if (!s.holidays || typeof s.holidays !== 'object') s.holidays = {};
+    if (!s.holidayAuto || typeof s.holidayAuto !== 'object') {
+      s.holidayAuto = { uf: '', city: '', icalUrl: '', lastSync: '' };
+    } else {
+      if (typeof s.holidayAuto.uf !== 'string') s.holidayAuto.uf = '';
+      if (typeof s.holidayAuto.city !== 'string') s.holidayAuto.city = '';
+      if (typeof s.holidayAuto.icalUrl !== 'string') s.holidayAuto.icalUrl = '';
+      if (typeof s.holidayAuto.lastSync !== 'string') s.holidayAuto.lastSync = '';
+    }
     if (!s.colors) s.colors = {};
     if (!s.colors.SUNDAY) s.colors.SUNDAY = { color: '#ef4444', text: '#ffffff' };
     if (!s.defaultShift) s.defaultShift = {};
@@ -495,6 +505,352 @@
   function keyOf(d) { return dateKey(d.getFullYear(), d.getMonth(), d.getDate()); }
   function daysInMonth(d) { return new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate(); }
   function isHoliday(k) { return !!state.holidays[k]; }
+
+  // ==========================================
+  // 3b. IMPORTAÇÃO AUTOMÁTICA DE FERIADOS
+  // ==========================================
+  var _holSyncYear = null;
+  var _holSyncBusy = false;
+  var _holLastMsg = '';
+
+  var BR_UFS = [
+    ['AC', 'Acre'], ['AL', 'Alagoas'], ['AP', 'Amapá'], ['AM', 'Amazonas'],
+    ['BA', 'Bahia'], ['CE', 'Ceará'], ['DF', 'Distrito Federal'], ['ES', 'Espírito Santo'],
+    ['GO', 'Goiás'], ['MA', 'Maranhão'], ['MT', 'Mato Grosso'], ['MS', 'Mato Grosso do Sul'],
+    ['MG', 'Minas Gerais'], ['PA', 'Pará'], ['PB', 'Paraíba'], ['PR', 'Paraná'],
+    ['PE', 'Pernambuco'], ['PI', 'Piauí'], ['RJ', 'Rio de Janeiro'], ['RN', 'Rio Grande do Norte'],
+    ['RS', 'Rio Grande do Sul'], ['RO', 'Rondônia'], ['RR', 'Roraima'], ['SC', 'Santa Catarina'],
+    ['SP', 'São Paulo'], ['SE', 'Sergipe'], ['TO', 'Tocantins']
+  ];
+
+  // Feriados estaduais oficiais de data fixa por UF (feriados móveis são calculados abaixo)
+  var STATE_HOLIDAYS_BR = {
+    AC: [
+      { md: '01-23', name: 'Dia do Evangélico (AC)' },
+      { md: '06-15', name: 'Aniversário do Acre (AC)' },
+      { md: '09-05', name: 'Dia da Amazônia (AC)' },
+      { md: '11-17', name: 'Assinatura do Tratado de Petrópolis (AC)' }
+    ],
+    AL: [
+      { md: '06-24', name: 'São João (AL)' },
+      { md: '06-29', name: 'São Pedro (AL)' },
+      { md: '09-16', name: 'Emancipação Política de Alagoas (AL)' }
+    ],
+    AP: [
+      { md: '03-19', name: 'Dia de São José (AP)' },
+      { md: '09-13', name: 'Criação do Território Federal (AP)' }
+    ],
+    AM: [
+      { md: '09-05', name: 'Elevação do Amazonas à Província (AM)' },
+      { md: '12-08', name: 'Nossa Senhora da Conceição (AM)' }
+    ],
+    BA: [
+      { md: '07-02', name: 'Independência da Bahia (BA)' }
+    ],
+    CE: [
+      { md: '03-19', name: 'Dia de São José (CE)' },
+      { md: '03-25', name: 'Data Magna do Ceará (CE)' }
+    ],
+    DF: [
+      { md: '11-30', name: 'Dia do Evangélico (DF)' }
+    ],
+    ES: [], // Nossa Senhora da Penha (móvel: 8 dias após a Páscoa) calculado dinamicamente
+    GO: [],
+    MA: [
+      { md: '07-28', name: 'Adesão do Maranhão à Independência (MA)' }
+    ],
+    MT: [],
+    MS: [
+      { md: '10-11', name: 'Criação de Mato Grosso do Sul (MS)' }
+    ],
+    MG: [
+      { md: '04-21', name: 'Data Magna de Minas Gerais (MG)' }
+    ],
+    PA: [
+      { md: '08-15', name: 'Adesão do Grão-Pará à Independência (PA)' }
+    ],
+    PB: [
+      { md: '08-05', name: 'Fundação do Estado da Paraíba (PB)' }
+    ],
+    PR: [
+      { md: '12-19', name: 'Emancipação Política do Paraná (PR)' }
+    ],
+    PE: [
+      { md: '03-06', name: 'Data Magna de Pernambuco (PE)' },
+      { md: '06-24', name: 'São João (PE)' }
+    ],
+    PI: [
+      { md: '10-19', name: 'Dia do Piauí (PI)' }
+    ],
+    RJ: [
+      { md: '04-23', name: 'Dia de São Jorge (RJ)' }
+    ],
+    RN: [
+      { md: '10-03', name: 'Mártires de Cunhaú e Uruaçu (RN)' }
+    ],
+    RS: [
+      { md: '09-20', name: 'Revolução Farroupilha (RS)' }
+    ],
+    RO: [
+      { md: '01-04', name: 'Criação de Rondônia (RO)' },
+      { md: '06-18', name: 'Dia do Evangélico (RO)' }
+    ],
+    RR: [
+      { md: '10-05', name: 'Criação de Roraima (RR)' }
+    ],
+    SC: [
+      { md: '08-11', name: 'Dia de Santa Catarina (SC)' }
+    ],
+    SP: [
+      { md: '07-09', name: 'Revolução Constitucionalista (SP)' }
+    ],
+    SE: [
+      { md: '07-08', name: 'Emancipação Política de Sergipe (SE)' }
+    ],
+    TO: [
+      { md: '09-08', name: 'Nossa Senhora da Natividade (TO)' },
+      { md: '10-05', name: 'Criação do Tocantins (TO)' }
+    ]
+  };
+
+  // Algoritmo de Meeus/Jones/Butcher para o Domingo de Páscoa gregoriano
+  function computeEasterSunday(year) {
+    var a = year % 19;
+    var b = Math.floor(year / 100);
+    var c = year % 100;
+    var d = Math.floor(b / 4);
+    var e = b % 4;
+    var f = Math.floor((b + 8) / 25);
+    var g = Math.floor((b - f + 1) / 3);
+    var h = (19 * a + b - d - g + 15) % 30;
+    var i = Math.floor(c / 4);
+    var k = c % 4;
+    var l = (32 + 2 * e + 2 * i - h - k) % 7;
+    var m = Math.floor((a + 11 * h + 22 * l) / 451);
+    var month = Math.floor((h + l - 7 * m + 114) / 31); // 3=Mar, 4=Abr
+    var day = ((h + l - 7 * m + 114) % 31) + 1;
+    return new Date(year, month - 1, day);
+  }
+
+  function getStateHolidaysForYear(uf, year) {
+    if (!uf || !STATE_HOLIDAYS_BR[uf]) return [];
+    var out = STATE_HOLIDAYS_BR[uf].map(function (it) {
+      return { date: year + '-' + it.md, name: it.name };
+    });
+    if (uf === 'ES') {
+      var penha = computeEasterSunday(year);
+      penha.setDate(penha.getDate() + 8);
+      out.push({ date: keyOf(penha), name: 'Nossa Senhora da Penha (ES)' });
+    }
+    return out;
+  }
+
+  function isValidIsoDate(s) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+    var p = s.split('-');
+    var y = parseInt(p[0], 10), m = parseInt(p[1], 10), d = parseInt(p[2], 10);
+    if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+    var dt = new Date(y, m - 1, d);
+    return dt.getFullYear() === y && dt.getMonth() === (m - 1) && dt.getDate() === d;
+  }
+
+  // Mescla feriados sem sobrescrever nomes já cadastrados/editados pelo usuário
+  function mergeHolidays(entries) {
+    if (!state.holidays || typeof state.holidays !== 'object') state.holidays = {};
+    var added = 0, skipped = 0;
+    (entries || []).forEach(function (it) {
+      if (!it || !it.date || !isValidIsoDate(it.date)) return;
+      var name = String(it.name || 'Feriado').trim() || 'Feriado';
+      if (state.holidays[it.date]) {
+        skipped++;
+      } else {
+        state.holidays[it.date] = name;
+        added++;
+      }
+    });
+    return { added: added, skipped: skipped, total: added + skipped };
+  }
+
+  async function fetchBrasilApiHolidays(year) {
+    var resp = await fetch('https://brasilapi.com.br/api/feriados/v1/' + encodeURIComponent(year));
+    if (!resp.ok) throw new Error('BrasilAPI respondeu HTTP ' + resp.status);
+    var data = await resp.json();
+    if (!Array.isArray(data)) throw new Error('Formato inesperado da BrasilAPI');
+    return data.filter(function (it) { return it && it.date; }).map(function (it) {
+      return { date: String(it.date).slice(0, 10), name: String(it.name || 'Feriado Nacional').trim() };
+    });
+  }
+
+  function unescapeIcsText(s) {
+    return String(s || '')
+      .replace(/\\n/gi, ' ')
+      .replace(/\\,/g, ',')
+      .replace(/\\;/g, ';')
+      .replace(/\\\\/g, '\\')
+      .trim();
+  }
+
+  function parseIcsHolidays(text) {
+    if (!text) return [];
+    // Desdobra linhas quebradas segundo RFC 5545 (CRLF ou LF seguido de espaço/tab)
+    var unfolded = String(text).replace(/\r?\n[ \t]/g, '');
+    var blocks = unfolded.split(/BEGIN:VEVENT/i);
+    var results = [];
+    for (var i = 1; i < blocks.length; i++) {
+      var blk = blocks[i].split(/END:VEVENT/i)[0];
+      var dtMatch = blk.match(/^DTSTART(?:;[^:\r\n]*)?:(\d{4})(\d{2})(\d{2})/mi);
+      if (!dtMatch) continue;
+      var iso = dtMatch[1] + '-' + dtMatch[2] + '-' + dtMatch[3];
+      if (!isValidIsoDate(iso)) continue;
+      var sumMatch = blk.match(/^SUMMARY(?:;[^:\r\n]*)?:([^\r\n]+)/mi);
+      var name = sumMatch ? unescapeIcsText(sumMatch[1]) : 'Feriado';
+      results.push({ date: iso, name: name });
+    }
+    return results;
+  }
+
+  function parsePastedHolidays(text, fallbackYear) {
+    var lines = String(text || '').split(/\r?\n/);
+    var results = [];
+    var yrDef = fallbackYear || currentDate.getFullYear();
+    lines.forEach(function (raw) {
+      var line = raw.trim();
+      if (!line || line.charAt(0) === '#') return;
+      var iso = '', rest = '';
+      var mIso = line.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[\s,;:\t—–-]+(.*))?$/);
+      var mBr = line.match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?(?:[\s,;:\t—–-]+(.*))?$/);
+      if (mIso) {
+        iso = mIso[1] + '-' + pad(parseInt(mIso[2], 10)) + '-' + pad(parseInt(mIso[3], 10));
+        rest = mIso[4] || '';
+      } else if (mBr) {
+        var yStr = mBr[3] ? (mBr[3].length === 2 ? '20' + mBr[3] : mBr[3]) : String(yrDef);
+        iso = yStr + '-' + pad(parseInt(mBr[2], 10)) + '-' + pad(parseInt(mBr[1], 10));
+        rest = mBr[4] || '';
+      }
+      if (iso && isValidIsoDate(iso)) {
+        var name = rest.replace(/^["']|["']$/g, '').trim() || 'Feriado Municipal';
+        results.push({ date: iso, name: name });
+      }
+    });
+    return results;
+  }
+
+  function formatLastSyncLabel(iso) {
+    if (!iso) return '';
+    try {
+      var d = new Date(iso);
+      if (isNaN(d.getTime())) return '';
+      return pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + '/' + d.getFullYear() + ' às ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+    } catch (e) { return ''; }
+  }
+
+  async function syncAutoHolidays(year) {
+    if (_holSyncBusy) return;
+    var yr = parseInt(year, 10) || currentDate.getFullYear();
+    var uf = (state.holidayAuto && state.holidayAuto.uf) ? state.holidayAuto.uf : '';
+    _holSyncBusy = true;
+    _holLastMsg = 'Buscando feriados de ' + yr + '…';
+    var statusEl = $('holSyncStatus');
+    var btnEl = $('syncHolBtn');
+    if (statusEl) statusEl.textContent = _holLastMsg;
+    if (btnEl) { btnEl.disabled = true; btnEl.textContent = 'Buscando…'; }
+
+    var entries = [];
+    var natOk = false;
+    var natErr = '';
+    try {
+      var nat = await fetchBrasilApiHolidays(yr);
+      entries = entries.concat(nat);
+      natOk = true;
+    } catch (err) {
+      natErr = err && err.message ? err.message : 'sem conexão';
+    }
+
+    var stateEntries = uf ? getStateHolidaysForYear(uf, yr) : [];
+    entries = entries.concat(stateEntries);
+
+    _holSyncBusy = false;
+    if (!natOk && stateEntries.length === 0) {
+      _holLastMsg = 'Não foi possível consultar a BrasilAPI (' + natErr + '). Tente novamente.';
+      toast('Erro ao buscar feriados na BrasilAPI');
+      renderSettings();
+      return;
+    }
+
+    var res = mergeHolidays(entries);
+    if (!state.holidayAuto) state.holidayAuto = { uf: uf, city: '', icalUrl: '', lastSync: '' };
+    state.holidayAuto.lastSync = new Date().toISOString();
+    syncAllAutoFENotes();
+    save();
+
+    var srcLabel = natOk ? ('BrasilAPI' + (uf ? ' + ' + uf : '')) : ('Estaduais ' + uf + ' (BrasilAPI indisponível)');
+    if (res.added > 0) {
+      _holLastMsg = '✓ ' + res.added + ' feriado(s) importado(s) para ' + yr + ' (' + srcLabel + ').';
+      toast(res.added + ' feriado(s) importado(s)');
+    } else {
+      _holLastMsg = '✓ Feriados de ' + yr + ' já estavam cadastrados (' + srcLabel + ').';
+      toast('Feriados de ' + yr + ' já atualizados');
+    }
+    renderActive();
+  }
+
+  async function importIcsFromUrl(url) {
+    var cleanUrl = String(url || '').trim();
+    if (!cleanUrl) { toast('Informe a URL do calendário .ics'); return; }
+    if (!/^https?:\/\//i.test(cleanUrl)) { toast('A URL precisa começar com http:// ou https://'); return; }
+    if (!state.holidayAuto) state.holidayAuto = { uf: '', city: '', icalUrl: '', lastSync: '' };
+    state.holidayAuto.icalUrl = cleanUrl;
+    save();
+
+    var statusEl = $('holSyncStatus');
+    if (statusEl) statusEl.textContent = 'Baixando calendário .ics…';
+    try {
+      var resp = await fetch(cleanUrl);
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      var text = await resp.text();
+      var parsed = parseIcsHolidays(text);
+      if (!parsed.length) {
+        _holLastMsg = 'Nenhum evento com data encontrado no arquivo .ics informado.';
+        toast('Nenhum feriado encontrado no .ics');
+        renderSettings();
+        return;
+      }
+      var res = mergeHolidays(parsed);
+      state.holidayAuto.lastSync = new Date().toISOString();
+      syncAllAutoFENotes();
+      save();
+      _holLastMsg = '✓ ' + res.added + ' feriado(s) importado(s) do iCal' + (res.skipped ? ' (' + res.skipped + ' já existiam).' : '.');
+      toast(res.added + ' feriado(s) importado(s) do iCal');
+      renderActive();
+    } catch (err) {
+      _holLastMsg = 'O servidor bloqueou o acesso direto (CORS) ou a URL está indisponível. Baixe o arquivo .ics no navegador e use "Importar arquivo .ics".';
+      toast('Não foi possível baixar a URL .ics (tente importar o arquivo)');
+      renderSettings();
+    }
+  }
+
+  function importIcsFromFile(file) {
+    if (!file) return;
+    var reader = new FileReader();
+    reader.onload = function (e) {
+      var parsed = parseIcsHolidays(e.target.result);
+      if (!parsed.length) {
+        _holLastMsg = 'Nenhum evento com data encontrado no arquivo .ics.';
+        toast('Arquivo .ics sem eventos válidos');
+        renderSettings();
+        return;
+      }
+      var res = mergeHolidays(parsed);
+      if (!state.holidayAuto) state.holidayAuto = { uf: '', city: '', icalUrl: '', lastSync: '' };
+      state.holidayAuto.lastSync = new Date().toISOString();
+      syncAllAutoFENotes();
+      save();
+      _holLastMsg = '✓ ' + res.added + ' feriado(s) importado(s) de ' + file.name + (res.skipped ? ' (' + res.skipped + ' já existiam).' : '.');
+      toast(res.added + ' feriado(s) importado(s)');
+      renderActive();
+    };
+    reader.readAsText(file);
+  }
 
   function getWeekStart(d) {
     var c = new Date(d);
@@ -2668,14 +3024,73 @@
         '<p class="settings-hint">💡 A verificação individual da escala 5x2 (2 folgas/semana) pode ser ativada ou pausada por colaborador em <strong>Equipe & Turnos</strong>.</p>' +
         '</div>';
 
-      panel += '<div class="settings-section"><div class="section-head"><div class="section-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></div><h3 class="section-title">Feriados</h3></div>';
+      var holAuto = state.holidayAuto || { uf: '', city: '', icalUrl: '', lastSync: '' };
+      var syncYear = _holSyncYear || y;
+      var yearOpts = [y - 1, y, y + 1];
+      if (yearOpts.indexOf(syncYear) === -1) yearOpts.push(syncYear);
+      yearOpts.sort();
+      var holInSyncYear = holKeys.filter(function (k) { return k.indexOf(syncYear + '-') === 0; });
+      var lastSyncTxt = _holLastMsg || (holAuto.lastSync ? ('Última sincronização: ' + formatLastSyncLabel(holAuto.lastSync) + (holAuto.uf ? ' · UF ' + holAuto.uf : '')) : 'Busca feriados nacionais (BrasilAPI) e estaduais da UF selecionada sem sobrescrever nomes editados.');
+
+      panel += '<div class="settings-section">' +
+        '<div class="settings-sec-head-split">' +
+          '<div class="section-head"><div class="section-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></div><h3 class="section-title">Feriados</h3></div>' +
+          '<div class="settings-sec-head-actions">' +
+            (holKeys.length ? '<span class="hol-count-pill">' + holKeys.length + ' cadastrado' + (holKeys.length > 1 ? 's' : '') + '</span>' : '') +
+            (holInSyncYear.length ? '<button type="button" class="danger-btn" id="clearHolYearBtn">Limpar ' + syncYear + '</button>' : '') +
+          '</div>' +
+        '</div>' +
+
+        '<div class="hol-auto-box">' +
+          '<div class="hol-auto-grid">' +
+            '<div class="hol-field">' +
+              '<label for="holSyncYear">Ano</label>' +
+              '<select id="holSyncYear">' +
+                yearOpts.map(function (yr) { return '<option value="' + yr + '" ' + (yr === syncYear ? 'selected' : '') + '>' + yr + '</option>'; }).join('') +
+              '</select>' +
+            '</div>' +
+            '<div class="hol-field hol-field-uf">' +
+              '<label for="holUfSelect">Estado (UF)</label>' +
+              '<select id="holUfSelect">' +
+                '<option value="">Somente nacionais</option>' +
+                BR_UFS.map(function (u) { return '<option value="' + u[0] + '" ' + (holAuto.uf === u[0] ? 'selected' : '') + '>' + u[0] + ' — ' + u[1] + '</option>'; }).join('') +
+              '</select>' +
+            '</div>' +
+            '<button type="button" id="syncHolBtn" class="hol-sync-btn"' + (_holSyncBusy ? ' disabled' : '') + '>' +
+              '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>' +
+              (_holSyncBusy ? 'Buscando…' : 'Buscar feriados') +
+            '</button>' +
+          '</div>' +
+          '<div id="holSyncStatus" class="hol-sync-status" role="status" aria-live="polite">' + escapeHtml(lastSyncTxt) + '</div>' +
+        '</div>' +
+
+        '<details class="hol-more-box">' +
+          '<summary>Feriados municipais — importar calendário (.ics) ou colar lista</summary>' +
+          '<div class="hol-more-body">' +
+            '<div class="hol-more-row">' +
+              '<div class="hol-field hol-field-grow">' +
+                '<label for="holIcalUrl">URL pública iCal (.ics)</label>' +
+                '<input type="url" id="holIcalUrl" value="' + escapeHtml(holAuto.icalUrl || '') + '" placeholder="https://calendar.google.com/calendar/ical/.../basic.ics" autocorrect="off" autocapitalize="none" spellcheck="false">' +
+              '</div>' +
+              '<button type="button" id="syncIcsUrlBtn" class="danger-btn neutral">Importar URL</button>' +
+              '<button type="button" id="importIcsBtn" class="danger-btn success">Arquivo .ics</button>' +
+              '<input type="file" id="importIcsFile" accept=".ics,.ical,text/calendar" class="visually-hidden">' +
+            '</div>' +
+            '<div class="hol-paste-block">' +
+              '<label for="holPasteInput">Ou cole feriados municipais (um por linha: <code>DD/MM/AAAA Nome</code>)</label>' +
+              '<textarea id="holPasteInput" rows="3" placeholder="25/01/' + syncYear + ' Aniversário da Cidade&#10;13/06/' + syncYear + ' Padroeiro Municipal"></textarea>' +
+              '<div class="hol-paste-actions"><button type="button" id="importHolPasteBtn" class="danger-btn neutral">Importar lista</button></div>' +
+            '</div>' +
+          '</div>' +
+        '</details>';
+
       if (holKeys.length === 0) panel += '<p style="font-size:12.5px;color:var(--muted);padding:6px 0">Nenhum feriado cadastrado.</p>';
       panel += '<div class="holiday-list">';
       holKeys.forEach(function (k) {
         var p = k.split('-');
         panel += '<div class="holiday-item"><span>' + p[2] + '/' + p[1] + '/' + p[0] + ' — ' + escapeHtml(state.holidays[k]) + '</span><button type="button" data-del-hol="' + k + '">remover</button></div>';
       });
-      panel += '</div><div class="add-holiday"><input type="date" id="newHolDate"><input type="text" id="newHolName" placeholder="Nome do feriado"><button type="button" id="addHolBtn">Adicionar</button></div></div>';
+      panel += '</div><div class="add-holiday"><input type="date" id="newHolDate" aria-label="Data do feriado"><input type="text" id="newHolName" placeholder="Nome do feriado" aria-label="Nome do feriado"><button type="button" id="addHolBtn">Adicionar</button></div></div>';
     } else if (settingsCat === 'general') {
       var emailStr = currentUser ? currentUser.email : '';
       var curTheme = getThemePref();
@@ -3051,7 +3466,7 @@
       lines.push(r.join(','));
     });
     lines.push('', '#CONFIG_BEGIN');
-    lines.push(JSON.stringify({ teamName: state.teamName, employees: state.employees, shifts: state.shifts, defaultShift: state.defaultShift, employeeScale: state.employeeScale, holidays: state.holidays, colors: state.colors, sundayRule: state.sundayRule, limits: state.limits, essentialShifts: state.essentialShifts, notes: state.notes }));
+    lines.push(JSON.stringify({ teamName: state.teamName, employees: state.employees, shifts: state.shifts, defaultShift: state.defaultShift, employeeScale: state.employeeScale, holidays: state.holidays, holidayAuto: state.holidayAuto, colors: state.colors, sundayRule: state.sundayRule, limits: state.limits, essentialShifts: state.essentialShifts, notes: state.notes }));
     lines.push('#CONFIG_END');
     return lines.join('\n');
   }
@@ -3079,6 +3494,7 @@
           if (parsed.defaultShift) state.defaultShift = parsed.defaultShift;
           if (parsed.employeeScale) state.employeeScale = parsed.employeeScale;
           if (parsed.holidays) state.holidays = parsed.holidays;
+          if (parsed.holidayAuto) state.holidayAuto = parsed.holidayAuto;
           if (parsed.colors) state.colors = parsed.colors;
           if (parsed.sundayRule) state.sundayRule = parsed.sundayRule;
           if (parsed.limits) state.limits = parsed.limits;
@@ -3833,6 +4249,14 @@
       return;
     }
     if (t.matches('.sunday-color')) { state.colors.SUNDAY = { color: t.value, text: getContrastColor(t.value) }; save(); renderActive(); return; }
+    if (t.id === 'holSyncYear') { _holSyncYear = parseInt(t.value, 10) || currentDate.getFullYear(); _holLastMsg = ''; renderSettings(); return; }
+    if (t.id === 'holUfSelect') {
+      if (!state.holidayAuto) state.holidayAuto = { uf: '', city: '', icalUrl: '', lastSync: '' };
+      state.holidayAuto.uf = t.value;
+      save();
+      return;
+    }
+    if (t.id === 'importIcsFile') { var icsF = t.files[0]; if (icsF) importIcsFromFile(icsF); t.value = ''; return; }
     if (t.id === 'importFile') { var f = t.files[0]; if (f) importBackup(f); t.value = ''; return; }
   });
 
@@ -3910,6 +4334,58 @@
       var d = document.getElementById('newHolDate').value;
       var n = document.getElementById('newHolName').value.trim() || 'Feriado';
       if (d) { state.holidays[d] = n; syncAllAutoFENotes(); save(); renderActive(); }
+      return;
+    }
+    if (t.closest('#syncHolBtn')) {
+      var yrEl = document.getElementById('holSyncYear');
+      var targetYr = yrEl ? parseInt(yrEl.value, 10) : (_holSyncYear || currentDate.getFullYear());
+      _holSyncYear = targetYr;
+      syncAutoHolidays(targetYr);
+      return;
+    }
+    if (t.closest('#importIcsBtn')) {
+      var fEl = document.getElementById('importIcsFile');
+      if (fEl) fEl.click();
+      return;
+    }
+    if (t.closest('#syncIcsUrlBtn')) {
+      var uEl = document.getElementById('holIcalUrl');
+      importIcsFromUrl(uEl ? uEl.value : '');
+      return;
+    }
+    if (t.closest('#importHolPasteBtn')) {
+      var pEl = document.getElementById('holPasteInput');
+      var rawTxt = pEl ? pEl.value : '';
+      var parsedList = parsePastedHolidays(rawTxt, _holSyncYear || currentDate.getFullYear());
+      if (!parsedList.length) {
+        toast('Nenhuma data válida encontrada (use DD/MM/AAAA Nome)');
+        return;
+      }
+      var resP = mergeHolidays(parsedList);
+      if (!state.holidayAuto) state.holidayAuto = { uf: '', city: '', icalUrl: '', lastSync: '' };
+      state.holidayAuto.lastSync = new Date().toISOString();
+      syncAllAutoFENotes(); save();
+      _holLastMsg = '✓ ' + resP.added + ' feriado(s) importado(s) da lista' + (resP.skipped ? ' (' + resP.skipped + ' já existiam).' : '.');
+      toast(resP.added + ' feriado(s) importado(s)');
+      renderActive();
+      return;
+    }
+    if (t.closest('#clearHolYearBtn')) {
+      var clrYr = _holSyncYear || currentDate.getFullYear();
+      var cntYr = Object.keys(state.holidays || {}).filter(function (k) { return k.indexOf(clrYr + '-') === 0; }).length;
+      showDialog({
+        title: 'Limpar Feriados de ' + clrYr,
+        body: 'Remover todos os ' + cntYr + ' feriado(s) cadastrados em ' + clrYr + '?',
+        confirmText: 'Limpar ' + clrYr,
+        isDanger: true,
+        onConfirm: function () {
+          Object.keys(state.holidays || {}).forEach(function (k) {
+            if (k.indexOf(clrYr + '-') === 0) delete state.holidays[k];
+          });
+          _holLastMsg = 'Feriados de ' + clrYr + ' removidos.';
+          syncAllAutoFENotes(); save(); renderActive(); toast('Feriados de ' + clrYr + ' removidos');
+        }
+      });
       return;
     }
     if (t.closest('#clearMonthBtn')) {
